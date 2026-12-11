@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#1b2620" />
+    <title>Skill cabinet</title>
+    <script src="/theme.js"></script>
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">✳</span>
+        <div>
+          <h1>Skill cabinet</h1>
+          <p>Skills and instructions for Claude Code and Codex</p>
+        </div>
+      </div>
+      <nav class="tabs" aria-label="Sections">
+        <a href="#overview">Installed</a>
+        <a href="#library">Library</a>
+        <a href="#profiles">Profiles</a>
+        <a href="#configs">Instructions &amp; config</a>
+        <a href="#history">History</a>
+        <a href="/consideration" id="later-tab" hidden>For consideration</a>
+      </nav>
+      <div class="header-actions">
+        <button id="rescan">Rescan</button
+        ><button id="check-updates">Check for updates</button
+        ><button id="theme-toggle" type="button" aria-pressed="true">
+          Dark mode
+        </button>
+      </div>
+    </header>
+
+    <main>
+      <section id="view-overview" class="view" aria-labelledby="overview-title">
+        <div class="view-head">
+          <div>
+            <h2 id="overview-title">Installed now</h2>
+            <p>
+              The skills each agent can see, read from the skill folders and
+              settings on this Mac. Save this setup as a profile, turn
+              everything off, and apply a profile to bring skills back.
+            </p>
+          </div>
+          <small id="scan-time" class="muted"></small>
+        </div>
+        <div class="target-bar">
+          <div class="segmented" role="group" aria-label="Agent">
+            <button data-agent="claude" aria-pressed="true">Claude Code</button
+            ><button data-agent="codex" aria-pressed="false">Codex</button>
+          </div>
+          <label class="check-inline"
+            >Where
+            <select id="setup-place" aria-label="Global or project"></select>
+          </label>
+          <button id="edit-locations" class="link-button">
+            Find more projects…
+          </button>
+        </div>
+        <div id="setup-summary" class="summary" aria-live="polite"></div>
+        <div class="action-bar">
+          <button id="snapshot" class="primary">Save as profile</button
+          ><button id="reset">Turn all off…</button>
+          <span class="spacer"></span>
+          <label class="check-inline"
+            >Apply profile
+            <select id="apply-profile" aria-label="Profile to apply"></select></label
+          ><button id="apply-selected">Preview</button>
+        </div>
+        <div id="setup-notice"></div>
+        <div id="setup-lists"><p class="empty">Loading…</p></div>
+      </section>
+
+      <section id="view-library" class="view" aria-labelledby="library-title" hidden>
+        <div id="edit-bar" class="edit-bar" hidden>
+          <p>
+            Editing <strong id="edit-name"></strong> ·
+            <span id="edit-target"></span> ·
+            <span id="edit-count"></span>
+          </p>
+          <span class="spacer"></span>
+          <button id="edit-save">Save</button
+          ><button id="edit-preview" class="primary">Save and preview</button
+          ><button id="edit-done">Done</button>
+        </div>
+        <div class="view-head">
+          <div>
+            <h2 id="library-title">Library</h2>
+            <p id="library-description">
+              One row per skill. Identical copies, and older copies with no
+              local edits, are folded into the newest copy. Run Check for
+              updates to identify older copies that have no recorded source.
+            </p>
+            <p id="context-cost-note" class="context-note"></p>
+          </div>
+          <span id="result-count" class="muted" role="status" aria-live="polite"></span>
+        </div>
+        <div class="filters">
+          <label class="search"
+            ><span aria-hidden="true">⌕</span
+            ><input
+              id="search"
+              type="search"
+              placeholder="Search names, descriptions, authors"
+              aria-label="Search skills"
+          /></label>
+          <select id="lib-show" aria-label="Show">
+            <option value="">Installed or selectable</option>
+            <option value="all">Everything, including cached plugins</option>
+            <option value="claude">Installed for Claude Code</option>
+            <option value="codex">Installed for Codex</option>
+            <option value="none">Not installed</option>
+            <option value="local">Selectable (local)</option>
+            <option value="provider">Provider-managed</option>
+            <option value="update">Update available</option>
+            <option value="customized">Custom or modified</option>
+          </select>
+          <select id="lib-place" aria-label="Location"></select>
+          <select id="lib-group" aria-label="Group"></select>
+          <label class="check-inline"
+            ><input type="checkbox" id="show-older" />Show older copies</label
+          >
+        </div>
+        <div class="list-head">
+          <div id="batch" class="toolbar" hidden>
+            <button id="select-visible">Select all shown</button
+            ><button id="clear-visible">Deselect all shown</button>
+          </div>
+          <div class="toolbar">
+            <button id="new-group">New group</button
+            ><button id="edit-group" hidden>Edit group</button>
+          </div>
+        </div>
+        <ul id="library-list" class="skill-list"></ul>
+      </section>
+
+      <section id="view-profiles" class="view" aria-labelledby="profiles-title" hidden>
+        <div class="view-head">
+          <div>
+            <h2 id="profiles-title">Profiles</h2>
+            <p>
+              A profile is a saved set of skills for one agent, globally or in
+              one project. Applying it turns those skills on and every other
+              local skill off. Each apply can be undone from History.
+            </p>
+          </div>
+          <button id="new-profile" class="primary">New profile</button>
+        </div>
+        <div id="profile-list"></div>
+      </section>
+
+      <section id="view-configs" class="view" aria-labelledby="configs-title" hidden>
+        <div class="view-head">
+          <div>
+            <h2 id="configs-title">Instructions &amp; config</h2>
+            <p>
+              The AGENTS.md, CLAUDE.md, and settings files Claude Code and Codex
+              read, and which agent reads each. Saving keeps a backup, so you
+              can undo it from History.
+            </p>
+          </div>
+          <span id="instruction-mode" class="muted"></span>
+        </div>
+        <div class="config-layout">
+          <div class="config-side">
+            <select id="config-place" aria-label="Global or project"></select>
+            <div id="config-list"></div>
+          </div>
+          <div id="config-editor" class="config-editor">
+            <p class="muted">Choose a file to read or edit it.</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-history" class="view" aria-labelledby="history-title" hidden>
+        <div class="view-head">
+          <div>
+            <h2 id="history-title">History</h2>
+            <p>
+              Profile applies, resets, and file edits made from this cabinet.
+              Undo restores the earlier files exactly. It stops instead of
+              overwriting changes made afterwards.
+            </p>
+          </div>
+        </div>
+        <div id="history-list" class="history-list"></div>
+        <p id="undo-error" class="form-error" role="alert" hidden></p>
+      </section>
+    </main>
+
+    <div id="status" role="status" aria-live="polite"></div>
+
+    <dialog id="detail" class="drawer" aria-labelledby="detail-title">
+      <div class="dialog-header">
+        <div class="section-label" id="detail-kind">Skill</div>
+        <button class="close" aria-label="Close skill details">×</button>
+      </div>
+      <div id="detail-content"></div>
+    </dialog>
+
+    <dialog id="name-dialog" aria-labelledby="name-dialog-title">
+      <form id="name-form">
+        <div class="dialog-header">
+          <h2 id="name-dialog-title"></h2>
+          <button type="button" class="close" aria-label="Close">×</button>
+        </div>
+        <p id="name-dialog-note" class="muted"></p>
+        <label
+          >Profile name<input name="name" required maxlength="200"
+        /></label>
+        <p id="name-form-error" class="form-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button type="button" class="close">Cancel</button
+          ><button class="primary" type="submit" id="name-submit"></button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="reset-dialog" aria-labelledby="reset-title">
+      <form id="reset-form">
+        <div class="dialog-header">
+          <h2 id="reset-title">Turn all skills off</h2>
+          <button type="button" class="close" aria-label="Close">×</button>
+        </div>
+        <p id="reset-summary"></p>
+        <label class="check-label"
+          ><input type="checkbox" name="save" checked />First save what is on
+          now as a profile</label
+        >
+        <label id="reset-name-field"
+          >Profile name<input name="name" maxlength="200"
+        /></label>
+        <p class="muted">
+          Turning a skill off only changes agent settings. Skill folders and
+          links stay where they are. Plugins and synced skills are managed by
+          their provider and stay as they are.
+        </p>
+        <p id="reset-form-error" class="form-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button type="button" class="close">Cancel</button
+          ><button class="primary" type="submit" data-busy-label="Preparing…">
+            Review changes
+          </button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="profile-dialog" aria-labelledby="profile-dialog-title">
+      <form id="profile-form">
+        <div class="dialog-header">
+          <h2 id="profile-dialog-title">New profile</h2>
+          <button type="button" class="close" aria-label="Close">×</button>
+        </div>
+        <label
+          >Name<input name="name" required maxlength="200" placeholder="Apple work"
+        /></label>
+        <div class="form-pair">
+          <label
+            >Agent<select name="agent">
+              <option value="claude">Claude Code</option>
+              <option value="codex">Codex</option>
+            </select></label
+          ><label
+            >Where<select name="place"></select
+          ></label>
+        </div>
+        <label id="project-field" hidden
+          >Project folder (absolute path)<input
+            name="project_path"
+            placeholder="/Users/you/projects/example"
+        /></label>
+        <label class="check-label"
+          ><input type="checkbox" name="from_current" checked />Start with the
+          skills that are on now</label
+        >
+        <p id="profile-form-error" class="form-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button type="button" class="close">Cancel</button
+          ><button class="primary" type="submit" data-busy-label="Creating…">
+            Create and choose skills
+          </button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="group-dialog" aria-labelledby="group-dialog-title">
+      <form id="group-form">
+        <div class="dialog-header">
+          <h2 id="group-dialog-title">New group</h2>
+          <button type="button" class="close" aria-label="Close">×</button>
+        </div>
+        <label
+          >Name<input name="name" required placeholder="My daily tools"
+        /></label>
+        <label
+          >Description<textarea
+            name="description"
+            rows="3"
+            placeholder="When these skills are useful together"
+          ></textarea>
+        </label>
+        <p class="muted">
+          Groups are for browsing. Being in a group does not turn a skill on.
+        </p>
+        <div class="group-members" id="group-members"></div>
+        <p id="group-form-error" class="form-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button class="primary" type="submit">Save group</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="locations-dialog" aria-labelledby="locations-dialog-title">
+      <form id="locations-form">
+        <div class="dialog-header">
+          <h2 id="locations-dialog-title">Project search folders</h2>
+          <button type="button" class="close" aria-label="Close">×</button>
+        </div>
+        <p class="muted">
+          Projects come from Codex trusted projects, Claude Code's project list,
+          and profiles. Add folders that hold your repositories to find the
+          rest.
+        </p>
+        <label
+          >Search folders (one path per line)<textarea
+            name="roots"
+            rows="4"
+            placeholder="~/projects"
+          ></textarea>
+        </label>
+        <p class="muted">
+          The search looks up to four folders deep for .claude/skills and
+          .agents/skills. It skips hidden and dependency folders and reads
+          nothing else.
+        </p>
+        <h3>Projects with skills</h3>
+        <ul id="locations-found" class="locations-found"></ul>
+        <p id="locations-form-error" class="form-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button class="primary" type="submit" data-busy-label="Scanning…">
+            Save and rescan
+          </button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="plan-dialog" class="wide-dialog" aria-labelledby="plan-title">
+      <div class="dialog-header">
+        <div>
+          <div class="section-label">Review before applying</div>
+          <h2 id="plan-title"></h2>
+        </div>
+        <button class="close" aria-label="Close preview">×</button>
+      </div>
+      <div id="plan-content"></div>
+      <p id="apply-error" class="form-error" role="alert" tabindex="-1" hidden></p>
+      <p
+        id="apply-result"
+        class="plan-message"
+        role="status"
+        aria-live="polite"
+        tabindex="-1"
+        hidden
+      ></p>
+      <div class="dialog-actions">
+        <button id="download-plan">Download plan</button
+        ><button class="close">Close</button
+        ><button id="apply-plan" class="primary">Apply</button>
+      </div>
+    </dialog>
+  </body>
+</html>

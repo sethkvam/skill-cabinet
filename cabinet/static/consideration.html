@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#1b2620" />
+    <title>For consideration · Skill cabinet</title>
+    <script src="/theme.js"></script>
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/consideration.css" />
+    <script src="/consideration.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">✳</span>
+        <div>
+          <h1>Skill cabinet</h1>
+          <p>Keep the interesting ones within reach.</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <a href="/">Skill collection ↗</a
+        ><button id="theme-toggle" type="button" aria-pressed="true">
+          Dark mode
+        </button>
+      </div>
+    </header>
+    <main class="consideration-main">
+      <section class="inbox-heading">
+        <div>
+          <span id="inbox-kicker" class="candidate-badge">NOT INSTALLED</span>
+          <h2 id="inbox-title">For consideration</h2>
+          <p id="inbox-description">
+            A place to review agent skills saved in Later. Import links, keep
+            notes, and decide what is worth adding.
+          </p>
+        </div>
+        <button id="configure" type="button">Connect Later</button>
+      </section>
+      <section class="connection-panel" aria-label="Later connection" hidden>
+        <label
+          >Later category<select
+            id="source"
+            aria-label="Saved Later connection"
+          ></select
+        ></label>
+        <div class="connection-actions">
+          <a id="open-later" target="_blank" rel="noreferrer"
+            >Open category in Later ↗</a
+          ><button id="preview-import" class="primary" type="button">
+            Import from Later
+          </button>
+        </div>
+        <p id="connection-description" class="muted"></p>
+      </section>
+      <div class="inbox-filters" hidden>
+        <label class="search"
+          ><input
+            id="candidate-search"
+            type="search"
+            placeholder="Search links and your review notes"
+            aria-label="Search candidates"
+        /></label>
+        <select id="review-filter" aria-label="Filter reviews">
+          <option value="considering">To consider</option>
+          <option value="dismissed">Dismissed</option>
+          <option value="adopted">Adopted</option>
+        </select>
+        <span id="candidate-count" role="status" aria-live="polite"></span>
+      </div>
+      <p id="page-error" class="form-error" role="alert" hidden></p>
+      <button id="retry-inbox" type="button" hidden>Retry loading inbox</button>
+      <section
+        id="candidates"
+        class="candidate-list"
+        aria-labelledby="inbox-title"
+        aria-busy="true"
+      >
+        <p class="empty">Loading your consideration inbox…</p>
+      </section>
+    </main>
+    <div id="status" role="status" aria-live="polite"></div>
+
+    <dialog id="connection-dialog" aria-labelledby="connection-title">
+      <form id="connection-form">
+        <div class="dialog-header">
+          <h2 id="connection-title">Connect a Later category</h2>
+          <button
+            type="button"
+            class="close"
+            aria-label="Close connection settings"
+          >
+            ×
+          </button>
+        </div>
+        <p class="muted">
+          In Later, put links about agent skills in a category such as “Agent
+          skills to consider.” Choose that category here.
+        </p>
+        <details id="connection-settings">
+          <summary>Connection settings on your Mac</summary>
+          <label
+            >Later library folder<input
+              name="root"
+              required
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+          /></label>
+          <p class="muted">
+            The folder containing Later’s library socket. Your Mac collector
+            must be running.
+          </p>
+          <label
+            >Later web address<input
+              name="base_url"
+              type="url"
+              required
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+          /></label>
+        </details>
+        <button id="inspect-later" type="button">Find categories</button>
+        <div id="category-choice" hidden>
+          <p id="later-account" class="muted"></p>
+          <label
+            >Category<select
+              name="category_id"
+              aria-label="Choose Later category"
+            ></select
+          ></label>
+          <p class="muted">
+            Only this category’s assigned web links appear in the import
+            preview.
+          </p>
+        </div>
+        <p class="form-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button id="save-connection" class="primary" type="submit" disabled>
+            Use this category
+          </button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog
+      id="import-dialog"
+      class="wide-dialog"
+      aria-labelledby="import-title"
+    >
+      <form id="import-form">
+        <div class="dialog-header">
+          <div>
+            <div class="section-label">FROM LATER</div>
+            <h2 id="import-title">Choose links to consider</h2>
+          </div>
+          <button type="button" class="close" aria-label="Close import preview">
+            ×
+          </button>
+        </div>
+        <p id="import-description" class="muted"></p>
+        <div class="import-selection">
+          <button type="button" id="select-import">Select all</button
+          ><button type="button" id="clear-import">Clear selection</button>
+        </div>
+        <div id="import-items" class="import-items"></div>
+        <p class="form-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button type="button" id="refresh-preview">Refresh preview</button
+          ><button id="confirm-import" class="primary" type="submit" disabled>
+            Import selected
+          </button>
+        </div>
+        <p class="muted">
+          Import adds review candidates. Existing review notes and decisions are
+          kept.
+        </p>
+      </form>
+    </dialog>
+
+    <dialog id="review-dialog" aria-labelledby="review-title">
+      <form id="review-form">
+        <div class="dialog-header">
+          <h2 id="review-title">Review candidate</h2>
+          <button
+            type="button"
+            class="close"
+            aria-label="Close candidate review"
+          >
+            ×
+          </button>
+        </div>
+        <div id="review-provenance"></div>
+        <label
+          >Review status<select name="review_state">
+            <option value="new">New</option>
+            <option value="reviewing">Reviewing</option>
+            <option value="dismissed">Dismissed</option>
+            <option value="adopted">Adopted — link a local definition</option>
+          </select></label
+        >
+        <label
+          >Your review notes<textarea
+            name="notes"
+            rows="5"
+            maxlength="20000"
+            placeholder="Why this might be useful, what to check, or why you passed."
+          ></textarea>
+        </label>
+        <section id="adoption-fields" hidden>
+          <p class="muted">
+            After installing on your Mac, rescan the skill collection and choose
+            the local definition you checked. Profile activation has its own
+            preview.
+          </p>
+          <button id="rescan-local" type="button">
+            Rescan local definitions
+          </button>
+          <label
+            >Observed local skill<select
+              name="local_skill_id"
+              aria-label="Observed local skill"
+            ></select
+          ></label>
+          <p id="local-definition" class="muted"></p>
+          <label class="check-label"
+            ><input type="checkbox" name="confirm_match" />I checked that this
+            local definition matches the source link.</label
+          >
+        </section>
+        <p class="form-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button id="reload-review" type="button">Reload saved review</button
+          ><button class="primary" type="submit">Save review</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

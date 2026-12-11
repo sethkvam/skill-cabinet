@@ -1,0 +1,253 @@
+.consideration-main {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 36px 28px;
+}
+.header-actions a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+.inbox-heading {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 28px;
+}
+.inbox-heading h2 {
+  font-size: 30px;
+  margin: 10px 0;
+}
+.inbox-heading p {
+  max-width: 610px;
+  color: var(--muted);
+}
+.inbox-heading > button {
+  flex-shrink: 0;
+}
+.candidate-badge {
+  display: inline-block;
+  color: var(--orange);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 1.2px;
+}
+.connection-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 20px;
+  margin-bottom: 24px;
+}
+.connection-panel > label {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.connection-panel select {
+  width: 100%;
+  min-width: 0;
+}
+.connection-panel label,
+#connection-settings label,
+#category-choice label,
+#adoption-fields > label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 14px 0 0;
+}
+.connection-panel > label {
+  margin: 0;
+}
+.connection-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+.connection-actions a {
+  padding: 12px 0;
+}
+#connection-description {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+.inbox-filters {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 18px;
+}
+.inbox-filters input {
+  font-size: 16px;
+}
+#candidate-count {
+  color: var(--muted);
+  font-size: 12px;
+}
+.candidate-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.candidate-list > .empty {
+  grid-column: 1 / -1;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  padding: 44px 24px;
+}
+.candidate-card {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 10px;
+  padding: 20px;
+  min-width: 0;
+}
+.candidate-card h3 {
+  font-size: 17px;
+  line-height: 1.45;
+  margin: 12px 0 8px;
+  overflow-wrap: anywhere;
+}
+.candidate-card .candidate-url {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: var(--muted);
+}
+.candidate-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+.candidate-meta .pill {
+  margin: 0;
+}
+.candidate-note {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  margin-top: 12px;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.candidate-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 20px;
+}
+.candidate-actions a {
+  padding: 12px 0;
+}
+.candidate-list h3,
+#review-title {
+  overflow-wrap: anywhere;
+}
+.import-items {
+  max-height: 45dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 14px 0;
+}
+.import-item {
+  display: flex;
+  gap: 12px;
+  align-items: start;
+  padding: 16px 8px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+  min-height: 44px;
+}
+.import-item input {
+  flex-shrink: 0;
+  margin-top: 4px;
+}
+.import-item span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.import-item small {
+  display: block;
+  color: var(--muted);
+  margin-top: 5px;
+}
+.import-selection {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+#review-provenance {
+  margin-bottom: 22px;
+  overflow-wrap: anywhere;
+}
+#review-provenance p {
+  margin: 8px 0;
+}
+#review-provenance a {
+  display: inline-block;
+  padding: 8px 0;
+  margin-right: 20px;
+}
+#adoption-fields {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 16px;
+}
+#adoption-fields button {
+  margin-top: 12px;
+}
+#adoption-fields .check-label {
+  flex-direction: row;
+}
+#local-definition {
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+}
+.consideration-main button,
+.consideration-main select,
+body > dialog button,
+body > dialog select {
+  min-height: 44px;
+}
+@media (max-width: 620px) {
+  .consideration-main {
+    padding: 24px 16px;
+  }
+  .inbox-heading {
+    flex-direction: column;
+    gap: 18px;
+  }
+  .inbox-heading h2 {
+    font-size: 26px;
+  }
+  .candidate-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .connection-panel {
+    padding: 16px;
+  }
+  .connection-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .inbox-filters .search {
+    flex-basis: 100%;
+  }
+  .candidate-card {
+    padding: 18px;
+  }
+}

@@ -1,0 +1,1080 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Context Stack</title>
+<style>
+:root {
+  --bg: #fbfbfa; --fg: #1b1b1f; --muted: #6b6f76; --line: #e3e4e8; --panel: #ffffff; --soft: #f2f3f5;
+  --codex: #5b6cff; --claude: #d97b3a; --accent: #2f6feb;
+  --injected: #1f8a4c; --advertised: #2f6feb; --behavior: #6b6f76; --absent: #b7791f; --disabled: #c0392b; --unknown: #9aa0a6;
+  --same: #1f8a4c; --differs: #c2410c; --shared: #7c3aed; --only: #6b6f76;
+  --add: #e6f7ec; --addfg: #116b36; --del: #fdecec; --delfg: #a11c1c;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #15161a; --fg: #e8e8ea; --muted: #9a9ca3; --line: #2b2d33; --panel: #1c1d22; --soft: #22242a;
+          --add: #12331f; --addfg: #7fd39a; --del: #3a1a1a; --delfg: #f29b9b; --codex: #8a95ff; --claude: #f0a06b; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--fg); font: 13.5px/1.45 var(--sans); }
+a { color: var(--accent); text-decoration: none; }
+button { font: inherit; color: inherit; background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 3px 9px; cursor: pointer; }
+button:hover { border-color: var(--muted); }
+button.active { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+input[type=text], textarea { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+textarea { font-family: var(--mono); font-size: 12px; width: 100%; min-height: 160px; }
+code, pre, .mono { font-family: var(--mono); font-size: 12px; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+header { padding: 18px 22px 10px; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 16px 28px; align-items: flex-end; }
+header h1 { font-size: 17px; margin: 0 0 2px; font-weight: 650; }
+header .where { color: var(--muted); }
+.agentcards { display: flex; gap: 12px; flex-wrap: wrap; margin-left: auto; }
+.agentcard { border: 1px solid var(--line); border-left-width: 4px; border-radius: 8px; padding: 8px 12px; min-width: 250px; background: var(--panel); }
+.agentcard.codex { border-left-color: var(--codex); } .agentcard.claude { border-left-color: var(--claude); }
+.agentcard b { font-size: 14px; }
+.agentcard .big { font-size: 20px; font-weight: 650; margin-top: 2px; }
+.agentcard .big small { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 6px; }
+.agentcard .picker { display: flex; gap: 4px; align-items: center; margin-top: 6px; }
+.agentcard .picker select { flex: 1; min-width: 0; max-width: 340px; font: 12px var(--sans); color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; }
+.agentcard .picker button { font-size: 12px; padding: 1px 7px; }
+.agentcard .picker :disabled { opacity: .6; cursor: not-allowed; }
+body.switching { cursor: progress; }
+section.block { padding: 14px 22px; border-bottom: 1px solid var(--line); }
+section.block h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 10px; font-weight: 600; display: flex; gap: 12px; align-items: center; }
+section.block h2 .tools { margin-left: auto; display: flex; gap: 6px; text-transform: none; letter-spacing: 0; font-weight: 400; }
+/* composition */
+.bars { display: grid; grid-template-columns: 70px 1fr 120px; gap: 8px 12px; align-items: center; }
+.bar { display: flex; height: 26px; border-radius: 6px; overflow: hidden; background: var(--soft); border: 1px solid var(--line); }
+.bar .seg { height: 100%; cursor: pointer; position: relative; border-right: 1px solid rgba(255,255,255,.35); transition: filter .12s; }
+.bar .seg:hover { filter: brightness(1.12); }
+.bar .seg.rest { background: repeating-linear-gradient(135deg, transparent 0 4px, rgba(127,127,127,.25) 4px 8px); }
+.bar .seg.dim { opacity: .35; }
+.barlabel { font-weight: 600; } .barlabel.codex { color: var(--codex); } .barlabel.claude { color: var(--claude); }
+.bartotal { text-align: right; font-variant-numeric: tabular-nums; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; }
+.legend .item { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; padding: 2px 6px; border-radius: 5px; }
+.legend .item:hover, .legend .item.active { background: var(--soft); }
+.legend .sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+.legend .item .n { color: var(--muted); font-variant-numeric: tabular-nums; }
+table.compare { border-collapse: collapse; margin-top: 10px; font-variant-numeric: tabular-nums; }
+table.compare th, table.compare td { text-align: right; padding: 3px 10px; border-bottom: 1px solid var(--line); }
+table.compare th:first-child, table.compare td:first-child { text-align: left; }
+table.compare th { color: var(--muted); font-weight: 500; font-size: 12px; }
+.report { margin-top: 12px; border: 1px dashed var(--line); border-radius: 8px; padding: 10px 12px; }
+.report summary { cursor: pointer; }
+/* layout */
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(360px, 44%); min-height: 60vh; }
+#stack { padding: 10px 14px 40px 22px; min-width: 0; }
+#inspector { border-left: 1px solid var(--line); position: sticky; top: 0; max-height: 100vh; overflow: auto; padding: 12px 18px 40px; background: var(--panel); }
+.controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0 10px; }
+.controls label { display: inline-flex; gap: 5px; align-items: center; color: var(--muted); }
+.layer { margin: 12px 0 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; }
+.layer > summary { list-style: none; cursor: pointer; padding: 9px 12px; display: flex; gap: 10px; align-items: baseline; background: var(--soft); }
+.layer > summary::-webkit-details-marker { display: none; }
+.layer > summary .chev { display: inline-block; width: 12px; color: var(--muted); transition: transform .12s; }
+.layer[open] > summary .chev { transform: rotate(90deg); }
+.layer > summary b { font-size: 14px; }
+.layer > summary .note { color: var(--muted); font-size: 12px; }
+.layer > summary .counts { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.group { border-top: 1px solid var(--line); }
+.group > summary { list-style: none; cursor: pointer; padding: 6px 12px 6px 26px; display: flex; gap: 10px; align-items: center; color: var(--fg); font-weight: 600; }
+.group > summary::-webkit-details-marker { display: none; }
+.group > summary .counts { margin-left: auto; color: var(--muted); font-weight: 400; font-size: 12px; font-variant-numeric: tabular-nums; }
+.group > summary .chev { color: var(--muted); font-size: 11px; width: 12px; display: inline-block; transition: transform .12s; }
+.group[open] > summary .chev { transform: rotate(90deg); }
+.rowhead, .row { display: grid; grid-template-columns: minmax(140px, 1.1fr) minmax(0, 1fr) minmax(0, 1fr) 84px; gap: 10px; padding: 4px 12px 4px 40px; align-items: center; }
+.rowhead { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; padding-top: 2px; padding-bottom: 2px; }
+.row { border-top: 1px solid var(--line); cursor: pointer; min-height: 30px; }
+.row:hover { background: var(--soft); }
+.row.selected { background: color-mix(in srgb, var(--accent) 10%, var(--panel)); box-shadow: inset 3px 0 0 var(--accent); }
+.row .name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .name .sub { display: block; color: var(--muted); font-weight: 400; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cell { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.cell .path { font-family: var(--mono); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cell .meta { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
+.cell.empty { color: var(--unknown); font-style: italic; font-size: 12px; }
+.chip { display: inline-block; font-size: 10.5px; line-height: 1; padding: 3px 6px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; }
+.chip.injected { color: var(--injected); } .chip.advertised { color: var(--advertised); } .chip.behavior { color: var(--behavior); }
+.chip.absent { color: var(--absent); } .chip.disabled { color: var(--disabled); } .chip.unknown { color: var(--unknown); } .chip.referenced { color: var(--advertised); }
+.chip.same { color: var(--same); } .chip.differs { color: var(--differs); } .chip.shared { color: var(--shared); } .chip.codex-only, .chip.claude-only { color: var(--only); }
+.chip.fill { color: #fff; border-color: transparent; }
+.tok { font-variant-numeric: tabular-nums; font-family: var(--mono); font-size: 11px; }
+a.cab:hover { text-decoration: underline; }
+.status { text-align: right; }
+/* inspector */
+#inspector h3 { margin: 0 0 2px; font-size: 15px; }
+#inspector .sub { color: var(--muted); margin-bottom: 10px; }
+.facts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+.fact { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; border-top-width: 3px; }
+.fact.codex { border-top-color: var(--codex); } .fact.claude { border-top-color: var(--claude); }
+.fact b { display: block; margin-bottom: 4px; }
+.fact .kv { display: grid; grid-template-columns: 70px 1fr; gap: 2px 8px; font-size: 12px; }
+.fact .kv span:first-child { color: var(--muted); }
+.fact .path { font-family: var(--mono); font-size: 11.5px; word-break: break-all; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 8px 0 10px; }
+.tabs button { border: none; background: none; border-radius: 0; padding: 6px 10px; border-bottom: 2px solid transparent; color: var(--muted); }
+.tabs button.active { color: var(--fg); border-bottom-color: var(--fg); background: none; }
+.diff { border: 1px solid var(--line); border-radius: 8px; overflow: auto; background: var(--panel); }
+.diff table { border-collapse: collapse; width: 100%; font-family: var(--mono); font-size: 11.5px; }
+.diff td { padding: 0 8px; vertical-align: top; white-space: pre-wrap; word-break: break-word; }
+.diff td.ln { color: var(--muted); text-align: right; user-select: none; width: 1%; white-space: nowrap; padding: 0 6px; border-right: 1px solid var(--line); background: var(--soft); }
+.diff tr.add td { background: var(--add); color: var(--addfg); } .diff tr.del td { background: var(--del); color: var(--delfg); }
+.diff tr.add td.ln, .diff tr.del td.ln { background: transparent; color: inherit; opacity: .7; }
+.diff tr.fold td { background: var(--soft); color: var(--muted); text-align: center; cursor: pointer; padding: 3px; font-style: italic; }
+.diff tr.hunk td { color: var(--advertised); background: var(--soft); padding: 2px 8px; }
+.diff.split td.txt { width: 50%; }
+.difftools { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+.difftools .stat { font-family: var(--mono); font-size: 12px; margin-left: auto; }
+.stat .a { color: var(--addfg); } .stat .d { color: var(--delfg); }
+pre.text { margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; white-space: pre-wrap; word-break: break-word; max-height: 70vh; overflow: auto; background: var(--panel); }
+.evidence { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
+.evidence b { display: flex; gap: 8px; align-items: center; margin-bottom: 4px; }
+.seglist { margin: 0; padding: 0; list-style: none; }
+.seglist li { display: grid; grid-template-columns: 26px 1fr 60px; gap: 8px; padding: 3px 0; border-top: 1px solid var(--line); cursor: pointer; align-items: center; }
+.seglist li:hover { background: var(--soft); }
+.seglist li .k { color: var(--muted); font-size: 11px; }
+/* timeline */
+.timeline { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.timeline h4 { margin: 0 0 6px; font-size: 13px; }
+.tl { display: grid; grid-template-columns: 24px 1fr 170px; gap: 4px 8px; align-items: center; font-size: 12px; }
+.tl .i { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.tl .b { height: 14px; border-radius: 3px; min-width: 2px; cursor: pointer; }
+.tl .b:hover { filter: brightness(1.15); }
+.tl .l { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.tl .l .c { color: var(--muted); font-family: var(--mono); font-size: 11px; margin-left: 6px; }
+/* session growth */
+.growth { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.growth h4 { margin: 0 0 6px; font-size: 13px; }
+.growth svg { width: 100%; height: auto; display: block; overflow: visible; }
+.growth .area { opacity: .12; pointer-events: none; }
+.growth .linepath { fill: none; stroke-width: 1.6; stroke-linejoin: round; pointer-events: none; }
+.growth .win { stroke: var(--muted); stroke-dasharray: 5 4; stroke-width: 1; pointer-events: none; }
+.growth .grid { stroke: var(--line); stroke-width: 1; }
+.growth .tick { fill: var(--muted); font: 10px var(--sans); }
+.growth .comp { stroke: var(--disabled); stroke-dasharray: 2 3; stroke-width: 1.2; pointer-events: none; }
+.growth .hit { fill: transparent; }
+.growth .hit:hover { fill: color-mix(in srgb, var(--accent) 12%, transparent); }
+.growth .jump { cursor: pointer; }
+.growth .jump text { font: 10.5px var(--sans); fill: var(--fg); paint-order: stroke; stroke: var(--bg); stroke-width: 3px; }
+.growth .jump:hover text { fill: var(--accent); }
+.growth .readout { min-height: 34px; font-size: 12px; margin: 4px 0 6px; font-variant-numeric: tabular-nums; }
+.growth .key { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 11.5px; color: var(--muted); margin-bottom: 4px; }
+@media (max-width: 980px) { .growth { grid-template-columns: 1fr; } }
+/* subagents */
+#subagents { margin-top: 16px; }
+#subagents h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0 0 8px; font-weight: 600; }
+#subagents h3 span { text-transform: none; letter-spacing: 0; font-weight: 400; margin-left: 6px; }
+.subbars { display: grid; grid-template-columns: 150px 1fr 170px; gap: 6px 12px; align-items: center; margin-bottom: 10px; }
+.subbars .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.subbars .who.parent { color: var(--muted); }
+.subbars .who.active { box-shadow: inset 3px 0 0 var(--accent); padding-left: 6px; }
+.subbars .bar { height: 18px; cursor: pointer; }
+.subbars .bar.parent { opacity: .45; }
+.subbars .note { grid-column: 1 / -1; font-size: 12px; color: var(--muted); }
+.subbars .bartotal { font-size: 12.5px; }
+.cell .also { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.runhead { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; font-size: 12px; margin: -2px 0 8px; }
+.runhead button { font-size: 11.5px; padding: 0 7px; }
+@media (max-width: 980px) { .subbars { grid-template-columns: 110px 1fr 110px; } }
+.warn { background: color-mix(in srgb, var(--absent) 12%, var(--panel)); border: 1px solid color-mix(in srgb, var(--absent) 50%, var(--line)); border-radius: 8px; padding: 8px 12px; margin: 10px 22px; font-size: 12.5px; }
+.empty-inspector { color: var(--muted); padding: 30px 10px; text-align: center; }
+kbd { font: 11px var(--mono); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; }
+@media (max-width: 980px) {
+  .layout { grid-template-columns: 1fr; }
+  #inspector { position: fixed; inset: auto 0 0 0; max-height: 75vh; border-left: none; border-top: 1px solid var(--line); box-shadow: 0 -8px 30px rgba(0,0,0,.18); transform: translateY(100%); transition: transform .18s; }
+  #inspector.open { transform: none; }
+  .timeline { grid-template-columns: 1fr; }
+  .rowhead, .row { grid-template-columns: minmax(120px, 1fr) minmax(0, 1fr) minmax(0, 1fr); }
+  .rowhead .status, .row .status { display: none; }
+  .bars { grid-template-columns: 56px 1fr 90px; }
+  .facts { grid-template-columns: 1fr; }
+}
+#closeInspector { display: none; }
+@media (max-width: 980px) { #closeInspector { display: inline-block; float: right; } }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Context Stack</h1>
+    <div class="where" id="where"></div>
+  </div>
+  <div class="agentcards" id="agentcards"></div>
+</header>
+<div id="warnings"></div>
+
+<section class="block" id="composition">
+  <h2>What a fresh thread starts with
+    <span class="tools"><button id="modeEst" class="active" title="Bars sized by chars ÷ 4 from the recorded request">estimate</button><button id="modeReport" title="Bars sized by a pasted /context report">reported</button></span>
+  </h2>
+  <div class="bars" id="bars"></div>
+  <div id="subagents"></div>
+  <div class="legend" id="legend"></div>
+  <table class="compare" id="compare"></table>
+  <details class="report" id="reportBox">
+    <summary>Paste a Claude <code>/context</code> report to overlay measured tokens <span class="muted small" id="reportState"></span></summary>
+    <p class="small muted">Run <code>/context</code> in Claude Code from this directory, copy the output, paste it here. Per-category totals, per-tool, per-skill, per-agent and per-file counts are attached to the matching rows. Deferred tool definitions are kept out of the “used” total, as the report does.</p>
+    <textarea id="reportText" placeholder="## Context Usage …"></textarea>
+    <div class="controls"><button id="reportApply">Apply</button><button id="reportClear">Clear</button><span class="muted small" id="reportSummary"></span></div>
+  </details>
+</section>
+
+<div class="layout">
+  <div id="stack">
+    <div class="controls">
+      <input type="text" id="filter" placeholder="Filter rows (name, path, kind)…" size="34">
+      <label><input type="checkbox" id="onlyDiff"> only differences</label>
+      <label><input type="checkbox" id="hideAbsent" checked> hide skills absent from both catalogs</label>
+      <button id="expandAll">Expand all</button><button id="collapseAll">Collapse all</button>
+      <span class="muted small" id="rowcount"></span>
+    </div>
+    <div id="layers"></div>
+  </div>
+  <aside id="inspector"><div class="empty-inspector">Select a row to compare the two agents, read the source, or see where it entered context.</div></aside>
+</div>
+
+<section class="block">
+  <h2>Order of assembly <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">· each block as it appears in the first request, with cumulative tokens</span></h2>
+  <div class="timeline" id="timeline"></div>
+</section>
+<section class="block" id="growthBlock">
+  <h2>Session growth <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">· context size of every model call in the recorded session, from the agents' usage records</span></h2>
+  <div class="growth" id="growth"></div>
+  <p class="small muted" style="margin:10px 0 0">Sizes are measured, so they carry no ≈. The cause is a heuristic: the largest item that entered context between two calls (a tool call with its result, a prompt, an attachment); a compaction always wins. Call 1 is the first request, broken down at the top of the page.</p>
+</section>
+<section class="block small muted" id="about"></section>
+
+<script>
+/*__DATA__*/
+</script>
+<script>
+(function () {
+'use strict';
+const D = window.DATA;
+const $ = (s, r = document) => r.querySelector(s);
+const el = (tag, attrs = {}, ...kids) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') n.className = v; else if (k === 'html') n.innerHTML = v; else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+    else if (v !== null && v !== undefined && v !== false) n.setAttribute(k, v === true ? '' : v);
+  }
+  for (const k of kids.flat()) if (k !== null && k !== undefined && k !== false) n.append(k.nodeType ? k : document.createTextNode(String(k)));
+  return n;
+};
+const fmt = n => n == null ? '—' : Math.abs(n) >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'm' : Math.abs(n) >= 10000 ? (n / 1000).toFixed(0) + 'k' : Math.abs(n) >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
+const fmtTok = (t) => t == null ? '—' : (t.approx ? '~' : t.upper ? '<' : '') + fmt(t.value);
+const AGENTS = ['codex', 'claude'];
+const AGENT_LABEL = { codex: 'Codex', claude: 'Claude Code' };
+const KIND_LABEL = Object.fromEntries(D.kinds.map(k => [k.id, k.label]));
+const KIND_ORDER = Object.fromEntries(D.kinds.map((k, i) => [k.id, i]));
+const KIND_COLOR = { prompt: '#4f46e5', harness: '#7c7f8a', instructions: '#0e9f6e', memory: '#14b8a6', skills: '#f59e0b', tools: '#3b82f6', mcp: '#06b6d4', agents: '#a855f7', hooks: '#64748b', rules: '#94a3b8', plugins: '#ec4899', settings: '#9ca3af', environment: '#84cc16', user: '#ef4444', other: '#a3a3a3', rest: 'transparent' };
+const sources = Object.fromEntries(D.sources.map(s => [s.id, s]));
+const segments = {};
+for (const a of AGENTS) for (const s of (D.evidence[a]?.segments || [])) segments[s.id] = s;
+
+// ---------------------------------------------------------------- state
+const storeKey = 'context-stack:' + D.mainRepo;
+let state = { sel: null, open: {}, filter: '', onlyDiff: false, hideAbsent: true, mode: 'est', tab: 'diff', split: false, report: null, legendKind: null };
+try { Object.assign(state, JSON.parse(localStorage.getItem(storeKey) || '{}')); } catch (e) {}
+const save = () => { try { localStorage.setItem(storeKey, JSON.stringify({ open: state.open, filter: state.filter, onlyDiff: state.onlyDiff, hideAbsent: state.hideAbsent, mode: state.mode, tab: state.tab, split: state.split, report: state.report, sel: state.sel })); } catch (e) {} };
+
+// ---------------------------------------------------------------- /context report parser
+function parseReport(text) {
+  if (!text || !/Context Usage|Estimated usage by category/i.test(text)) return null;
+  const tok = (s) => {
+    s = (s || '').trim();
+    const m = s.match(/^(~|<\s*)?\s*([\d.]+)\s*([km])?$/i);
+    if (!m) return null;
+    let v = parseFloat(m[2]); if (m[3]) v *= m[3].toLowerCase() === 'k' ? 1000 : 1000000;
+    return { value: Math.round(v), approx: m[1] === '~', upper: !!(m[1] && m[1].startsWith('<')) };
+  };
+  const rep = { model: (text.match(/\*\*Model:\*\*\s*(\S+)/) || [])[1] || null, used: null, window: null, categories: [], tools: [], agents: [], memory: [], skills: [] };
+  const hm = text.match(/\*\*Tokens:\*\*\s*([\d.]+k?)\s*\/\s*([\d.]+[km]?)/i);
+  if (hm) { rep.used = tok(hm[1])?.value; rep.window = tok(hm[2])?.value; }
+  let section = '';
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    const h = line.match(/^#{2,4}\s*(.+)$/); if (h) { section = h[1].toLowerCase(); continue; }
+    if (!line.startsWith('|') || /^\|\s*-+/.test(line) || /^\|\s*(category|tool|agent type|type|skill)\s*\|/i.test(line)) continue;
+    const cells = line.split('|').slice(1, -1).map(c => c.trim());
+    if (cells.length < 2) continue;
+    if (section.includes('category')) rep.categories.push({ name: cells[0], tokens: tok(cells[1]), pct: cells[2] || '' });
+    else if (section.includes('mcp tools')) rep.tools.push({ name: cells[0].replace(/`/g, ''), server: cells[1], tokens: tok(cells[2]) });
+    else if (section.includes('agent')) rep.agents.push({ name: cells[0], source: cells[1], tokens: tok(cells[2]) });
+    else if (section.includes('memory')) rep.memory.push({ type: cells[0], path: cells[1].replace(/`/g, ''), tokens: tok(cells[2]) });
+    else if (section.includes('skill')) rep.skills.push({ name: cells[0], source: cells[1], tokens: tok(cells[2]) });
+  }
+  if (!rep.categories.length) return null;
+  rep.byTool = Object.fromEntries(rep.tools.map(t => [t.name, t.tokens]));
+  rep.bySkill = Object.fromEntries(rep.skills.map(t => [t.name, t.tokens]));
+  rep.bySkillShort = Object.fromEntries(rep.skills.map(t => [t.name.split(':').pop(), t.tokens]));
+  rep.byAgent = Object.fromEntries(rep.agents.map(t => [t.name, t.tokens]));
+  rep.byMemory = Object.fromEntries(rep.memory.map(t => [t.path, t.tokens]));
+  rep.byMemoryName = Object.fromEntries(rep.memory.map(t => [t.path.split('/').pop() + '|' + t.type, t.tokens]));
+  return rep;
+}
+const REPORT_KIND = { 'system prompt': 'prompt', 'system tools': 'tools', 'mcp tools': 'tools', 'mcp server instructions': 'mcp', 'custom agents': 'agents', 'memory files': 'instructions', 'skills': 'skills', 'messages': 'user' };
+const reportKind = name => { const n = name.toLowerCase().replace(/\s*\(deferred\)/, ''); return REPORT_KIND[n] || (n.includes('free') || n.includes('buffer') ? null : 'other'); };
+
+// ---------------------------------------------------------------- composition
+function kindTotals(agent) {
+  const ev = D.evidence[agent]; const out = {};
+  if (!ev) return out;
+  for (const s of ev.segments) out[s.kind] = (out[s.kind] || 0) + s.tokens;
+  return out;
+}
+function renderComposition() {
+  const bars = $('#bars'); bars.innerHTML = '';
+  const legend = $('#legend'); legend.innerHTML = '';
+  const compare = $('#compare'); compare.innerHTML = '';
+  const rep = state.report;
+  const mode = state.mode === 'report' && rep ? 'report' : 'est';
+  $('#modeEst').classList.toggle('active', mode === 'est'); $('#modeReport').classList.toggle('active', mode === 'report');
+  $('#modeReport').disabled = !rep; $('#modeReport').title = rep ? 'Bars sized by the pasted /context report' : 'Paste a /context report below to enable';
+  const totals = {}; let max = 1;
+  for (const a of AGENTS) {
+    const ev = D.evidence[a];
+    let t = kindTotals(a); let measured = ev?.measured?.tokens || null; let label = 'estimate';
+    if (mode === 'report' && a === 'claude') {
+      t = {}; let deferred = 0;
+      for (const c of rep.categories) { const k = reportKind(c.name); if (!k) continue; if (/deferred/i.test(c.name)) { deferred += c.tokens?.value || 0; continue; } t[k] = (t[k] || 0) + (c.tokens?.value || 0); }
+      measured = rep.used; label = 'reported'; t._deferred = deferred;
+    }
+    totals[a] = { t, measured, label };
+    max = Math.max(max, measured || 0, Object.entries(t).filter(([k]) => k !== '_deferred').reduce((s, [, v]) => s + v, 0));
+  }
+  for (const a of AGENTS) {
+    const ev = D.evidence[a]; const { t, measured, label } = totals[a];
+    const sum = Object.entries(t).filter(([k]) => k !== '_deferred').reduce((s, [, v]) => s + v, 0);
+    bars.append(el('div', { class: 'barlabel ' + a }, AGENT_LABEL[a]));
+    const bar = el('div', { class: 'bar', title: ev ? '' : 'No recorded session' });
+    if (!ev) { bar.append(el('div', { class: 'seg', style: 'flex:1;background:var(--soft)' })); bars.append(bar, el('div', { class: 'bartotal muted small' }, 'no session')); continue; }
+    const scale = Math.max(sum, measured || 0) / max; bar.style.width = (scale * 100).toFixed(1) + '%';
+    const denom = Math.max(sum, measured || 0) || 1;
+    for (const k of Object.keys(t).filter(k => k !== '_deferred').sort((x, y) => KIND_ORDER[x] - KIND_ORDER[y])) {
+      const seg = el('div', { class: 'seg' + (state.legendKind && state.legendKind !== k ? ' dim' : ''), style: `width:${(t[k] / denom * 100).toFixed(2)}%;background:${KIND_COLOR[k] || '#999'}`, title: `${KIND_LABEL[k] || k}: ${label === 'reported' ? '' : '≈'}${fmt(t[k])} tokens`, onclick: () => { focusKind(k); } });
+      bar.append(seg);
+    }
+    if (measured && measured > sum) bar.append(el('div', { class: 'seg rest', style: `width:${((measured - sum) / denom * 100).toFixed(2)}%`, title: `${fmt(measured - sum)} tokens measured but not in the recorded blocks (tool schemas, request framing, cache headers)` }));
+    bars.append(bar);
+    const tot = el('div', { class: 'bartotal' });
+    tot.append(el('div', {}, el('b', {}, fmt(measured || sum)), el('span', { class: 'muted small' }, measured ? ' measured' : ' est.')));
+    tot.append(el('div', { class: 'muted small' }, measured ? `≈${fmt(sum)} in ${label === 'reported' ? 'report' : 'recorded blocks'}` : 'no usage record'));
+    bars.append(tot);
+  }
+  // legend
+  const kinds = [...new Set(AGENTS.flatMap(a => Object.keys(totals[a].t)))].filter(k => k !== '_deferred').sort((x, y) => KIND_ORDER[x] - KIND_ORDER[y]);
+  for (const k of kinds) {
+    legend.append(el('span', { class: 'item' + (state.legendKind === k ? ' active' : ''), onclick: () => focusKind(k) },
+      el('span', { class: 'sw', style: 'background:' + (KIND_COLOR[k] || '#999') }), KIND_LABEL[k] || k,
+      el('span', { class: 'n' }, AGENTS.map(a => fmt(totals[a].t[k] || 0)).join(' · '))));
+  }
+  legend.append(el('span', { class: 'item' }, el('span', { class: 'sw seg rest', style: 'border:1px solid var(--line)' }), 'measured, not itemised'));
+  // compare table
+  const head = el('tr', {}, el('th', {}, 'Block'), el('th', {}, 'Codex'), el('th', {}, 'Claude'), el('th', {}, 'Δ Claude − Codex'));
+  compare.append(head);
+  for (const k of kinds) {
+    const c = totals.codex.t[k] || 0, a = totals.claude.t[k] || 0;
+    compare.append(el('tr', { style: 'cursor:pointer', onclick: () => focusKind(k) }, el('td', {}, el('span', { class: 'sw', style: `display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;background:${KIND_COLOR[k]}` }), KIND_LABEL[k] || k), el('td', {}, fmt(c)), el('td', {}, fmt(a)), el('td', { class: a - c > 0 ? '' : 'muted' }, (a - c > 0 ? '+' : '') + fmt(a - c))));
+  }
+  const mc = totals.codex.measured, ma = totals.claude.measured;
+  compare.append(el('tr', {}, el('td', {}, el('b', {}, 'Measured first request')), el('td', {}, el('b', {}, fmt(mc))), el('td', {}, el('b', {}, fmt(ma))), el('td', {}, mc && ma ? (ma - mc > 0 ? '+' : '') + fmt(ma - mc) : '—')));
+  if (mode === 'report' && rep) compare.append(el('tr', { class: 'muted' }, el('td', {}, 'Deferred tool definitions (not in used total)'), el('td', {}, '—'), el('td', {}, fmt(totals.claude.t._deferred)), el('td', {}, '')));
+  $('#reportState').textContent = rep ? `· loaded: ${rep.model || ''} ${fmt(rep.used)} / ${fmt(rep.window)}` : '';
+}
+function focusKind(k) {
+  state.legendKind = state.legendKind === k ? null : k;
+  renderComposition();
+  if (state.legendKind) {
+    state.filter = ''; $('#filter').value = '';
+    for (const l of D.layers) state.open['layer:' + l.id] = true;
+    for (const l of D.layers) state.open['group:' + l.id + ':' + k] = true;
+    renderStack();
+    const first = document.querySelector(`.group[data-kind="${k}"]`); if (first) first.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } else renderStack();
+}
+
+// ---------------------------------------------------------------- stack rows
+function buildRows() {
+  const rows = [];
+  for (const p of D.pairs) rows.push({ type: 'pair', id: p.id, layer: p.layer, kind: p.kind, label: p.label, sub: p.sublabel, pair: p, codex: p.codex ? sources[p.codex] : null, claude: p.claude ? sources[p.claude] : null, status: p.status });
+  // segment rows: runtime/session blocks without a file behind them, grouped per kind, one row per distinct label
+  const segRows = {};
+  for (const a of AGENTS) for (const s of (D.evidence[a]?.segments || [])) {
+    if (s.kind === 'instructions' && s.meta?.file) continue; // represented by the file row
+    if (s.kind === 'instructions' && a === 'codex' && s.label === 'AGENTS.md instructions') continue;
+    const key = s.layer + '|' + s.kind + '|' + normLabel(s);
+    (segRows[key] ||= { type: 'seg', id: 'r-' + key.replace(/\W+/g, '_'), layer: s.layer, kind: s.kind, label: normLabel(s), codexSegs: [], claudeSegs: [] })[a + 'Segs'].push(s);
+  }
+  for (const r of Object.values(segRows)) {
+    const c = r.codexSegs.reduce((s, x) => s + x.tokens, 0), a = r.claudeSegs.reduce((s, x) => s + x.tokens, 0);
+    r.status = r.codexSegs.length && r.claudeSegs.length ? 'both' : r.codexSegs.length ? 'codex-only' : 'claude-only';
+    r.ctok = c; r.atok = a; rows.push(r);
+  }
+  return rows;
+}
+function normLabel(s) {
+  if (s.kind === 'prompt') return 'Base system prompt';
+  if (s.kind === 'skills') return 'Skills catalog';
+  if (s.kind === 'tools') return s.label.startsWith('Deferred') ? 'Deferred tool names' : 'Tool definitions';
+  if (s.kind === 'memory') return 'Memory instructions';
+  if (s.kind === 'agents') return 'Agent roster';
+  if (s.kind === 'mcp') return s.label.startsWith('MCP instructions') ? 'MCP server instructions' : 'MCP status';
+  if (s.kind === 'environment') return 'Environment & sandbox';
+  if (s.kind === 'user') return 'First user prompt';
+  if (s.kind === 'other') return s.label;
+  if (s.kind === 'harness') return 'Harness instructions';
+  if (s.kind === 'plugins') return 'Plugin hints';
+  return s.label;
+}
+let ROWS = [];
+function rowMatches(r, q) {
+  if (state.onlyDiff && (r.status === 'same' || r.status === 'shared' || (r.type === 'seg' && r.status === 'both' && Math.abs(r.ctok - r.atok) < 50))) return false;
+  if (state.hideAbsent && r.kind === 'skills' && r.type === 'pair') {
+    const st = [r.codex, r.claude].filter(Boolean).map(s => s.evidence?.state);
+    if (st.length && st.every(s => s === 'absent')) return false;
+  }
+  if (state.legendKind && r.kind !== state.legendKind) return false;
+  if (!q) return true;
+  const hay = [r.label, r.sub, KIND_LABEL[r.kind], r.codex?.path, r.claude?.path, r.codex?.meta?.description, r.claude?.meta?.description].filter(Boolean).join(' ').toLowerCase();
+  return hay.includes(q);
+}
+function renderStack() {
+  const root = $('#layers'); root.innerHTML = '';
+  const q = state.filter.trim().toLowerCase();
+  let shown = 0;
+  for (const layer of D.layers) {
+    const rows = ROWS.filter(r => r.layer === layer.id);
+    if (!rows.length) continue;
+    const visible = rows.filter(r => rowMatches(r, q));
+    const det = el('details', { class: 'layer', open: state.open['layer:' + layer.id] ?? (layer.id !== 'folder') });
+    det.addEventListener('toggle', () => { state.open['layer:' + layer.id] = det.open; save(); });
+    const tok = AGENTS.map(a => fmt(rows.reduce((s, r) => s + rowTokens(r, a), 0)));
+    det.append(el('summary', {}, el('span', { class: 'chev' }, '▶'), el('b', {}, layer.label), el('span', { class: 'note' }, layer.note),
+      el('span', { class: 'counts' }, `${visible.length}${visible.length !== rows.length ? '/' + rows.length : ''} rows · Codex ≈${tok[0]} · Claude ≈${tok[1]}`)));
+    const kinds = [...new Set(visible.map(r => r.kind))].sort((a, b) => KIND_ORDER[a] - KIND_ORDER[b]);
+    for (const k of kinds) {
+      const krows = visible.filter(r => r.kind === k).sort((a, b) => (a.type === b.type ? a.label.localeCompare(b.label) : a.type === 'seg' ? -1 : 1));
+      const g = el('details', { class: 'group', 'data-kind': k, open: state.open['group:' + layer.id + ':' + k] ?? (k !== 'skills' || !!q || !!state.legendKind) });
+      g.addEventListener('toggle', () => { state.open['group:' + layer.id + ':' + k] = g.open; save(); });
+      const gt = AGENTS.map(a => fmt(krows.reduce((s, r) => s + rowTokens(r, a), 0)));
+      g.append(el('summary', {}, el('span', { class: 'chev' }, '▶'), el('span', { class: 'sw', style: `width:9px;height:9px;border-radius:2px;background:${KIND_COLOR[k]}` }), KIND_LABEL[k] || k,
+        el('span', { class: 'counts' }, `${krows.length} · ≈${gt[0]} / ≈${gt[1]}`)));
+      g.append(el('div', { class: 'rowhead' }, el('span', {}, 'Item'), el('span', {}, 'Codex'), el('span', {}, 'Claude Code'), el('span', { class: 'status' }, 'Compare')));
+      for (const r of krows) { g.append(renderRow(r)); shown++; }
+      det.append(g);
+    }
+    root.append(det);
+  }
+  $('#rowcount').textContent = `${shown} rows shown`;
+}
+function rowTokens(r, a) {
+  if (r.type === 'seg') return a === 'codex' ? r.ctok : r.atok;
+  const s = r[a]; if (!s) return 0;
+  const ev = s.evidence || {};
+  if (ev.state === 'injected' || ev.state === 'advertised') return ev.tokens || 0;
+  return 0;
+}
+function stateChip(s) {
+  if (!s) return null; const st = s.evidence?.state || 'unknown';
+  const text = { injected: 'injected', advertised: 'in catalog', behavior: 'behavior', absent: 'not loaded', disabled: 'disabled', unknown: 'no session', referenced: 'referenced' }[st] || st;
+  return el('span', { class: 'chip ' + st, title: s.evidence?.detail || '' }, text);
+}
+function reportTokensFor(s) {
+  const rep = state.report; if (!rep || !s || s.agent !== 'claude') return null;
+  if (s.kind === 'skills') return rep.bySkill[s.label] || rep.bySkillShort[s.label] || null;
+  if (s.kind === 'agents') return rep.byAgent[s.label] || null;
+  if (s.kind === 'instructions' || s.kind === 'memory') { for (const [p, t] of Object.entries(rep.byMemory)) if (p.endsWith(s.path.replace(/^(~|<repo>|\.)\//, '/').split('/').slice(-2).join('/'))) return t; }
+  return null;
+}
+const CABINET_MATCH = {
+  path: 'Matched on the resolved SKILL.md path in the skill cabinet database.',
+  name: 'Matched by name: this path is not in the cabinet database, and one Library skill has the name.',
+  none: 'Not in the cabinet database; the link searches the Library by name.',
+  'no-db': 'No cabinet database was found (--cabinet-db); the link searches the Library by name.',
+};
+function cabinetLink(s, text) {
+  const c = s.meta.cabinet;
+  return el('a', { class: 'cab', href: c.url, target: '_blank', rel: 'noopener', title: `${CABINET_MATCH[c.match] || ''} Needs the cabinet server (make cabinet).`, onclick: e => e.stopPropagation() }, text);
+}
+function cellFor(s, a) {
+  if (!s) return el('div', { class: 'cell empty' }, '— not configured');
+  const c = el('div', { class: 'cell' });
+  const p = el('div', { class: 'path', title: (s.path || '') + (s.resolved ? ' → ' + s.resolved : '') }, s.path || s.label);
+  c.append(p);
+  const meta = el('div', { class: 'meta' });
+  meta.append(stateChip(s));
+  const ev = s.evidence || {};
+  if (ev.tokens) meta.append(el('span', { class: 'tok' }, '≈' + fmt(ev.tokens)));
+  else if (s.size && s.lines) meta.append(el('span', { class: 'tok muted', title: 'size on disk' }, fmt(Math.round(s.size / 4)) + ' on disk'));
+  const rt = reportTokensFor(s); if (rt) meta.append(el('span', { class: 'tok', style: 'color:var(--claude)', title: 'from /context report' }, fmtTok(rt) + ' reported'));
+  if (s.value) meta.append(el('span', {}, s.value));
+  if (s.visibility) meta.append(el('span', { class: 'chip ' + (s.visibility === 'off' ? 'disabled' : 'behavior') }, s.visibility));
+  if (s.meta?.duplicates?.length) meta.append(el('span', { class: 'muted', title: s.meta.duplicates.join('\n') }, `+${s.meta.duplicates.length} dup`));
+  if (s.meta?.cabinet) meta.append(cabinetLink(s, 'cabinet ↗'));
+  c.append(meta);
+  const also = alsoIn(s); if (also) c.append(also);
+  return c;
+}
+function segCell(segs, a) {
+  if (!segs.length) return el('div', { class: 'cell empty' }, '— not in this request');
+  const c = el('div', { class: 'cell' });
+  const tok = segs.reduce((s, x) => s + x.tokens, 0);
+  c.append(el('div', { class: 'path' }, segs.length === 1 ? segs[0].label : `${segs.length} blocks`));
+  const meta = el('div', { class: 'meta' }, el('span', { class: 'chip injected' }, 'injected'), el('span', { class: 'tok' }, '≈' + fmt(tok)));
+  if (segs[0].meta?.skills) meta.append(el('span', {}, segs[0].meta.skills.length + ' skills listed'));
+  c.append(meta);
+  return c;
+}
+function renderRow(r) {
+  const row = el('div', { class: 'row' + (state.sel === r.id ? ' selected' : ''), 'data-id': r.id, onclick: () => select(r.id) });
+  const name = el('div', { class: 'name', title: r.label }, r.label);
+  const desc = r.sub || r.codex?.meta?.description || r.claude?.meta?.description;
+  if (desc) name.append(el('span', { class: 'sub', title: desc }, desc));
+  row.append(name);
+  if (r.type === 'pair') {
+    row.append(cellFor(r.codex, 'codex'), cellFor(r.claude, 'claude'));
+    const st = el('div', { class: 'status' });
+    const chipText = { shared: 'same file', same: 'same text', differs: r.pair.added + r.pair.removed ? `±${r.pair.added + r.pair.removed} lines` : 'differs', 'codex-only': 'Codex only', 'claude-only': 'Claude only' }[r.status] || r.status;
+    st.append(el('span', { class: 'chip ' + r.status }, chipText));
+    row.append(st);
+  } else {
+    row.append(segCell(r.codexSegs, 'codex'), segCell(r.claudeSegs, 'claude'));
+    const d = r.atok - r.ctok;
+    row.append(el('div', { class: 'status' }, el('span', { class: 'chip ' + (r.status === 'both' ? (Math.abs(d) < 50 ? 'same' : 'differs') : r.status) }, r.status === 'both' ? (d > 0 ? '+' : '') + fmt(d) + ' tok' : r.status === 'codex-only' ? 'Codex only' : 'Claude only')));
+  }
+  return row;
+}
+
+// ---------------------------------------------------------------- inspector
+function select(id) {
+  state.sel = id; save();
+  document.querySelectorAll('.row.selected').forEach(n => n.classList.remove('selected'));
+  const n = document.querySelector(`.row[data-id="${CSS.escape(id)}"]`); if (n) n.classList.add('selected');
+  renderInspector(); $('#inspector').classList.add('open');
+}
+function renderInspector() {
+  const box = $('#inspector'); box.innerHTML = '';
+  const r = ROWS.find(x => x.id === state.sel) || (segments[state.sel] ? { type: 'segonly', seg: segments[state.sel] } : null);
+  if (!r) { box.append(el('div', { class: 'empty-inspector' }, 'Select a row to compare the two agents, read the source, or see where it entered context.')); return; }
+  box.append(el('button', { id: 'closeInspector', onclick: () => box.classList.remove('open') }, 'Close'));
+  if (r.type === 'segonly') { renderSegmentDetail(box, r.seg); return; }
+  box.append(el('h3', {}, r.label));
+  box.append(el('div', { class: 'sub' }, `${KIND_LABEL[r.kind] || r.kind} · ${D.layers.find(l => l.id === r.layer)?.label || r.layer}`, r.sub ? ' · ' + r.sub : ''));
+  if (r.type === 'seg') {
+    const facts = el('div', { class: 'facts' });
+    for (const a of AGENTS) {
+      const segs = r[a + 'Segs']; const f = el('div', { class: 'fact ' + a }, el('b', {}, AGENT_LABEL[a]));
+      if (!segs.length) { f.append(el('div', { class: 'muted' }, 'Not part of the first request.')); facts.append(f); continue; }
+      const ul = el('ul', { class: 'seglist' });
+      for (const s of segs) ul.append(el('li', { onclick: () => showSegment(s) }, el('span', { class: 'k' }, '#' + s.order), el('span', {}, s.label), el('span', { class: 'tok' }, '≈' + fmt(s.tokens))));
+      f.append(el('div', { class: 'kv' }, el('span', {}, 'tokens'), el('span', {}, '≈' + fmt(segs.reduce((x, y) => x + y.tokens, 0))), el('span', {}, 'role'), el('span', {}, [...new Set(segs.map(s => s.role))].join(', '))), ul);
+      facts.append(f);
+    }
+    box.append(facts);
+    const first = r.codexSegs[0] || r.claudeSegs[0];
+    box.append(el('div', { id: 'segtarget' }));
+    showSegment(first, true);
+    return;
+  }
+  const facts = el('div', { class: 'facts' });
+  for (const a of AGENTS) {
+    const s = r[a]; const f = el('div', { class: 'fact ' + a }, el('b', {}, AGENT_LABEL[a]));
+    if (!s) { f.append(el('div', { class: 'muted' }, 'Nothing configured on this side.')); facts.append(f); continue; }
+    const kv = el('div', { class: 'kv' });
+    kv.append(el('span', {}, 'path'), el('span', { class: 'path' }, s.path, s.resolved ? el('span', { class: 'muted' }, ' → ' + s.resolved) : null));
+    if (s.lines) kv.append(el('span', {}, 'size'), el('span', {}, `${s.totalLines} lines · ${fmt(s.size)} bytes · sha ${s.digest}${s.truncated ? ' · truncated' : ''}`));
+    if (s.value) kv.append(el('span', {}, 'value'), el('span', {}, s.value));
+    if (s.visibility) kv.append(el('span', {}, 'visibility'), el('span', {}, s.visibility));
+    kv.append(el('span', {}, 'in context'), el('span', {}, stateChip(s), ' ', el('span', { class: 'small' }, s.evidence?.detail || '')));
+    const rt = reportTokensFor(s); if (rt) kv.append(el('span', {}, 'reported'), el('span', {}, fmtTok(rt) + ' tokens in /context'));
+    if (s.meta?.cabinet) kv.append(el('span', {}, 'cabinet'), el('span', {}, cabinetLink(s, 'Open in cabinet ↗'), ' ', el('span', { class: 'small muted' }, CABINET_MATCH[s.meta.cabinet.match] || '')));
+    f.append(kv);
+    if (s.note) f.append(el('div', { class: 'muted small', style: 'margin-top:6px' }, s.note));
+    facts.append(f);
+  }
+  box.append(facts);
+  const tabs = el('div', { class: 'tabs' });
+  const tabDefs = [['diff', 'Diff'], ['codex', 'Codex source'], ['claude', 'Claude source'], ['context', 'In context']];
+  for (const [id, label] of tabDefs) tabs.append(el('button', { class: state.tab === id ? 'active' : '', onclick: () => { state.tab = id; save(); renderInspector(); } }, label));
+  box.append(tabs);
+  const body = el('div'); box.append(body);
+  if (state.tab === 'diff') renderDiff(body, r);
+  else if (state.tab === 'codex' || state.tab === 'claude') renderSource(body, r[state.tab]);
+  else renderContext(body, r);
+}
+function renderSource(body, s) {
+  if (!s) { body.append(el('div', { class: 'muted' }, 'Nothing on this side.')); return; }
+  if (!s.lines || !s.lines.length) { body.append(el('div', { class: 'muted' }, s.value ? `Value: ${s.value}` : 'No text body (metadata only).')); return; }
+  body.append(el('div', { class: 'muted small', style: 'margin-bottom:6px' }, `${s.path}${s.transform ? ' · ' + s.transform : ''}`));
+  const t = el('table'); const wrap = el('div', { class: 'diff' }, t);
+  s.lines.forEach((ln, i) => t.append(el('tr', {}, el('td', { class: 'ln' }, i + 1), el('td', { class: 'txt' }, ln))));
+  if (s.truncated) t.append(el('tr', { class: 'fold' }, el('td', { colspan: 2 }, `… ${s.totalLines - s.lines.length} more lines not loaded`)));
+  body.append(wrap);
+}
+function renderDiff(body, r) {
+  const p = r.pair; const c = r.codex, a = r.claude;
+  if (!c || !a) { body.append(el('div', { class: 'muted', style: 'margin-bottom:8px' }, `Only ${c ? 'Codex' : 'Claude'} has this item.`)); renderSource(body, c || a); return; }
+  if (!c.lines?.length && !a.lines?.length) { body.append(el('div', { class: 'muted' }, `Codex: ${c.value || '—'} · Claude: ${a.value || '—'}`)); return; }
+  if (p.status === 'shared') body.append(el('div', { class: 'muted small', style: 'margin-bottom:6px' }, 'Both agents resolve to the same file, so there is nothing to diff. Differences, if any, are in how each agent loads it (see “In context”).'));
+  const tools = el('div', { class: 'difftools' },
+    el('button', { class: state.split ? '' : 'active', onclick: () => { state.split = false; save(); renderInspector(); } }, 'Unified'),
+    el('button', { class: state.split ? 'active' : '', onclick: () => { state.split = true; save(); renderInspector(); } }, 'Side by side'),
+    el('span', { class: 'muted small' }, '− Codex · + Claude'),
+    el('span', { class: 'stat' }, el('span', { class: 'd' }, '−' + p.removed), ' ', el('span', { class: 'a' }, '+' + p.added)));
+  body.append(tools);
+  const L = c.lines || [], R = a.lines || [];
+  const t = el('table'); const wrap = el('div', { class: 'diff' + (state.split ? ' split' : '') }, t);
+  const CTX = 3;
+  const ops = p.opcodes.length ? p.opcodes : [['equal', 0, L.length, 0, R.length]];
+  const emitEqual = (i1, i2, j1, j2, trailing, leading) => {
+    const n = i2 - i1;
+    if (n <= 2 * CTX + 2 || (!leading && !trailing)) { for (let k = 0; k < n; k++) pushEq(i1 + k, j1 + k); return; }
+    const head = leading ? CTX : 0, tail = trailing ? CTX : 0;
+    for (let k = 0; k < head; k++) pushEq(i1 + k, j1 + k);
+    const hidden = n - head - tail;
+    if (hidden > 0) {
+      const fold = el('tr', { class: 'fold' }, el('td', { colspan: state.split ? 4 : 3 }, `… ${hidden} unchanged lines · click to expand`));
+      const rowsHidden = [];
+      for (let k = head; k < n - tail; k++) { const tr = eqRow(i1 + k, j1 + k); tr.style.display = 'none'; rowsHidden.push(tr); }
+      fold.addEventListener('click', () => { rowsHidden.forEach(x => x.style.display = ''); fold.remove(); });
+      t.append(fold, ...rowsHidden);
+    }
+    for (let k = n - tail; k < n; k++) pushEq(i1 + k, j1 + k);
+  };
+  const eqRow = (i, j) => state.split ? el('tr', {}, el('td', { class: 'ln' }, i + 1), el('td', { class: 'txt' }, L[i]), el('td', { class: 'ln' }, j + 1), el('td', { class: 'txt' }, R[j]))
+                                     : el('tr', {}, el('td', { class: 'ln' }, i + 1), el('td', { class: 'ln' }, j + 1), el('td', { class: 'txt' }, ' ' + L[i]));
+  const pushEq = (i, j) => t.append(eqRow(i, j));
+  ops.forEach((op, idx) => {
+    const [tag, i1, i2, j1, j2] = op;
+    if (tag === 'equal') { emitEqual(i1, i2, j1, j2, idx < ops.length - 1, idx > 0); return; }
+    if (state.split) {
+      const n = Math.max(i2 - i1, j2 - j1);
+      for (let k = 0; k < n; k++) {
+        const li = i1 + k < i2 ? i1 + k : null, rj = j1 + k < j2 ? j1 + k : null;
+        const tr = el('tr', { class: li !== null && rj !== null ? 'del' : li !== null ? 'del' : 'add' });
+        tr.append(el('td', { class: 'ln' }, li !== null ? li + 1 : ''), el('td', { class: 'txt', style: li === null ? 'background:var(--soft)' : '' }, li !== null ? L[li] : ''),
+                  el('td', { class: 'ln' }, rj !== null ? rj + 1 : ''), el('td', { class: 'txt', style: rj === null ? 'background:var(--soft)' : 'background:var(--add);color:var(--addfg)' }, rj !== null ? R[rj] : ''));
+        t.append(tr);
+      }
+    } else {
+      for (let i = i1; i < i2; i++) t.append(el('tr', { class: 'del' }, el('td', { class: 'ln' }, i + 1), el('td', { class: 'ln' }, ''), el('td', { class: 'txt' }, '−' + L[i])));
+      for (let j = j1; j < j2; j++) t.append(el('tr', { class: 'add' }, el('td', { class: 'ln' }, ''), el('td', { class: 'ln' }, j + 1), el('td', { class: 'txt' }, '+' + R[j])));
+    }
+  });
+  body.append(wrap);
+}
+function renderContext(body, r) {
+  for (const a of AGENTS) {
+    const s = r[a]; const ev = D.evidence[a];
+    const box = el('div', { class: 'evidence' }, el('b', { style: 'color:var(--' + a + ')' }, AGENT_LABEL[a], s ? stateChip(s) : null));
+    if (!ev) { box.append(el('div', { class: 'muted' }, 'No recorded session for this agent in this repository.')); body.append(box); continue; }
+    if (!s) { box.append(el('div', { class: 'muted' }, 'Nothing configured on this side.')); body.append(box); continue; }
+    box.append(el('div', { class: 'small' }, s.evidence?.detail || ''));
+    const sid = s.evidence?.segmentId;
+    if (sid && segments[sid]) {
+      const seg = segments[sid];
+      box.append(el('div', { class: 'small muted', style: 'margin:6px 0 4px' }, `Block #${seg.order} “${seg.label}” · ${seg.role} · ≈${fmt(seg.tokens)} tokens · transcript line ${seg.record}`),
+        el('button', { class: 'small', onclick: () => showSegment(seg) }, 'Show the block'));
+    } else if (s.kind === 'skills' && s.evidence?.state === 'advertised') {
+      const entry = (ev.catalog || []).find(c => c.name === s.label || c.name.endsWith(':' + s.label));
+      if (entry) box.append(el('pre', { class: 'text', style: 'margin-top:6px;max-height:160px' }, `- ${entry.name}: ${entry.description}`));
+      const cat = ev.segments.find(x => x.kind === 'skills'); if (cat) box.append(el('button', { class: 'small', style: 'margin-top:6px', onclick: () => showSegment(cat) }, 'Show the catalog block'));
+    }
+    body.append(box);
+  }
+  appendSubagentContext(body, r);
+  body.append(el('div', { id: 'segtarget' }));
+}
+function showSegment(seg, quiet) {
+  let target = $('#segtarget');
+  if (!target) { target = el('div', { id: 'segtarget' }); $('#inspector').append(target); }
+  target.innerHTML = '';
+  renderSegmentDetail(target, seg);
+  if (!quiet) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+function renderSegmentDetail(target, seg) {
+  const matched = D.sources.filter(s => s.evidence?.segmentId === seg.id || Object.values(s.evidence?.subagents || {}).some(x => x.segmentId === seg.id));
+  target.append(el('h3', { style: 'margin-top:14px;font-size:14px;color:var(--' + seg.agent + ')' }, `${AGENT_LABEL[seg.agent]}${seg.meta?.agentType ? ' · ' + typeLabel(seg.meta.agentType) + ' subagent' : ''} block #${seg.order}: ${seg.label}`));
+  target.append(el('div', { class: 'sub small' }, `${seg.role} · ${KIND_LABEL[seg.kind] || seg.kind} · ${fmt(seg.chars)} chars ≈ ${fmt(seg.tokens)} tokens · transcript line ${seg.record}`, seg.meta?.note ? ' · ' + seg.meta.note : ''));
+  if (matched.length) target.append(el('div', { class: 'small', style: 'margin-bottom:6px' }, 'Contains verbatim: ', matched.map(s => el('code', { style: 'margin-right:6px' }, s.path))));
+  target.append(el('pre', { class: 'text' }, seg.text));
+}
+
+// ---------------------------------------------------------------- timeline
+function renderTimeline() {
+  const root = $('#timeline'); root.innerHTML = '';
+  for (const a of AGENTS) {
+    const run = runById[timelineRun[a]], ev = run || D.evidence[a]; const col = el('div');
+    col.append(el('h4', { style: 'color:var(--' + a + ')' }, AGENT_LABEL[a], ev ? el('span', { class: 'muted small', style: 'font-weight:400;margin-left:8px' }, `${ev.segments.length} blocks · ${new Date(ev.session.startedAt).toLocaleString()} · ${ev.path.split('/').pop()}`) : ''));
+    if (run) col.append(runHeader(a, run));
+    if (!ev) { col.append(el('div', { class: 'muted small' }, 'No recorded session for this repository. Start one in this directory, or pass --' + a + '-session.')); root.append(col); continue; }
+    const grid = el('div', { class: 'tl' }); let cum = 0; const max = Math.max(...ev.segments.map(s => s.tokens), 1);
+    for (const s of ev.segments) {
+      cum += s.tokens;
+      grid.append(el('div', { class: 'i' }, s.order), el('div', { class: 'b', style: `width:${Math.max(1, s.tokens / max * 100).toFixed(1)}%;background:${KIND_COLOR[s.kind] || '#999'}`, title: `${s.label} · ≈${fmt(s.tokens)}`, onclick: () => { state.sel = s.id; renderInspector(); $('#inspector').classList.add('open'); } }),
+        el('div', { class: 'l', title: s.label, onclick: () => { state.sel = s.id; renderInspector(); $('#inspector').classList.add('open'); } }, s.label, el('span', { class: 'c' }, `≈${fmt(s.tokens)} · Σ${fmt(cum)}`)));
+    }
+    col.append(grid);
+    if (ev.measured) col.append(el('div', { class: 'muted small', style: 'margin-top:6px' }, `Measured ${fmt(ev.measured.tokens)} tokens (${ev.measured.source})${ev.measured.window ? ` · window ${fmt(ev.measured.window)}` : ''}.`));
+    for (const w of ev.warnings || []) col.append(el('div', { class: 'muted small' }, '! ' + w));
+    root.append(col);
+  }
+}
+
+// ---------------------------------------------------------------- session growth
+const svgEl = (tag, attrs = {}, ...kids) => {
+  const n = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attrs)) { if (k.startsWith('on')) n.addEventListener(k.slice(2), v); else if (v !== null && v !== undefined) n.setAttribute(k, v); }
+  for (const k of kids) if (k !== null && k !== undefined) n.append(k.nodeType ? k : document.createTextNode(String(k)));
+  return n;
+};
+const growthKind = c => c.startsWith('tool:') ? 'tools' : c === 'user prompt' || c === 'slash command' ? 'user' : c === 'subagent result' ? 'agents' : c === 'harness' ? 'harness' : 'other';
+const shortCause = c => c.replace(/^tool:mcp__.+?__/, 'tool:');
+const shortDetail = d => !d ? '' : /^[~\/.]/.test(d) && !d.includes(' ') ? d.split('/').slice(-2).join('/') : d.length > 24 ? d.slice(0, 23) + '…' : d;
+const exact = n => n == null ? '—' : n.toLocaleString();
+function niceStep(max) { const p = Math.pow(10, Math.floor(Math.log10(max || 1)) - 1); return [1, 2, 2.5, 5, 10, 20, 25, 50, 100].map(m => m * p).find(s => max / s <= 5); }
+function growthWindow(a, g) {
+  if (g.window) return { value: g.window, source: g.windowSource };
+  if (a === 'claude' && state.report?.window) return { value: state.report.window, source: 'pasted /context report' };
+  return null;
+}
+function growthReadout(a, g, t) {
+  if (!t) return [el('div', { class: 'muted' }, `Hover a call for its numbers; click a labelled jump to open the record that caused it.`)];
+  const when = t.timestamp ? new Date(t.timestamp).toLocaleString() : 'no timestamp';
+  return [
+    el('div', {}, el('b', {}, `Call ${t.n}`), ` · ${exact(t.input)} tokens in context`, t.cached ? ` (${exact(t.cached)} cached)` : '', t.delta == null ? '' : ` · ${t.delta >= 0 ? '+' : ''}${exact(t.delta)} vs call ${t.n - 1}`, ` · output ${exact(t.output)}`),
+    el('div', { class: 'muted' }, `${t.compaction ? 'Compaction' + (t.compactionNote ? ' (' + t.compactionNote + ')' : '') + ' · ' : ''}${t.cause}${t.causeDetail ? ' ' + t.causeDetail : ''}${t.causeRecord ? ' (line ' + t.causeRecord + ')' : ''} · usage record line ${t.record} · ${when}${t.model ? ' · ' + t.model : ''}`),
+  ];
+}
+function openGrowthCause(a, t) {
+  const text = t.causeText || '(The record text was not kept for this call.)';
+  const seg = { id: `${a}-turn-${t.n}`, agent: a, order: t.n, role: 'model call', kind: growthKind(t.cause), chars: text.length, tokens: Math.round(text.length / 4), text, record: t.causeRecord,
+    label: `+${fmt(t.delta)} tokens · ${t.cause}${t.causeDetail ? ' ' + t.causeDetail : ''}`,
+    meta: { note: `measured ${exact(t.input)} tokens at call ${t.n} (usage record line ${t.record}), +${exact(t.delta)} vs call ${t.n - 1}; the cause is a heuristic` } };
+  const box = $('#inspector'); box.innerHTML = '';
+  box.append(el('button', { id: 'closeInspector', onclick: () => box.classList.remove('open') }, 'Close'), el('div', { id: 'segtarget' }));
+  showSegment(seg); box.classList.add('open');
+  appendGrowthRunLink(a, t, $('#segtarget'));
+}
+function growthChart(a, g, readout) {
+  const W = 640, H = 220, L = 42, R = 14, T = 34, B = 20;
+  const turns = g.turns, N = turns.length, win = growthWindow(a, g);
+  const ymax = Math.max(g.peak, win?.value || 0) * 1.04 || 1;
+  const x = i => L + (N === 1 ? (W - L - R) / 2 : i / (N - 1) * (W - L - R));
+  const y = v => T + (1 - v / ymax) * (H - T - B);
+  const color = `var(--${a})`;
+  const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${AGENT_LABEL[a]}: context size of ${N} model calls`, 'data-agent': a });
+  const step = niceStep(ymax);
+  for (let v = 0; v <= ymax; v += step) svg.append(svgEl('line', { class: 'grid', x1: L, x2: W - R, y1: y(v), y2: y(v) }), svgEl('text', { class: 'tick', x: L - 6, y: y(v) + 3, 'text-anchor': 'end' }, fmt(v)));
+  svg.append(svgEl('text', { class: 'tick', x: L, y: H - 4 }, 'call 1'), svgEl('text', { class: 'tick', x: W - R, y: H - 4, 'text-anchor': 'end' }, `call ${N}`));
+  // hover bands first, so the jump labels drawn later stay clickable
+  const band = Math.max(2, (W - L - R) / Math.max(N - 1, 1));
+  const hover = svgEl('circle', { r: 3.2, fill: color, cx: -10, cy: -10, 'pointer-events': 'none' });
+  const show = t => { readout.replaceChildren(...growthReadout(a, g, t)); hover.setAttribute('cx', x(t.n - 1)); hover.setAttribute('cy', y(t.input)); };
+  turns.forEach((t, i) => svg.append(svgEl('rect', { class: 'hit', 'data-n': t.n, x: x(i) - band / 2, y: T, width: band, height: H - T - B, onmouseenter: () => show(t) },
+    svgEl('title', {}, `call ${t.n}: ${exact(t.input)} tokens${t.delta == null ? '' : ` (${t.delta >= 0 ? '+' : ''}${exact(t.delta)})`} · ${t.cause} · line ${t.record}`))));
+  const pts = turns.map((t, i) => `${x(i).toFixed(1)},${y(t.input).toFixed(1)}`);
+  svg.append(svgEl('path', { class: 'area', fill: color, d: `M${x(0).toFixed(1)},${y(0)} L${pts.join(' L')} L${x(N - 1).toFixed(1)},${y(0)} Z` }),
+    svgEl('polyline', { class: 'linepath', stroke: color, points: pts.join(' ') }));
+  if (win) svg.append(svgEl('line', { class: 'win', x1: L, x2: W - R, y1: y(win.value), y2: y(win.value) }),
+    svgEl('text', { class: 'tick', x: W - R, y: y(win.value) - 4, 'text-anchor': 'end' }, `window ${fmt(win.value)}`));
+  turns.forEach((t, i) => {
+    if (!t.compaction) return;
+    svg.append(svgEl('line', { class: 'comp', x1: x(i), x2: x(i), y1: T, y2: H - B }),
+      svgEl('circle', { class: 'compmark', r: 3.5, cx: x(i), cy: y(t.input), fill: 'var(--disabled)', onmouseenter: () => show(t) }, svgEl('title', {}, `compaction before call ${t.n}${t.compactionNote ? ': ' + t.compactionNote : ''}`)));
+  });
+  // the largest jumps: a bar from the previous size, a dot and a label that opens the causing record
+  const placed = [];
+  for (const n of [...g.top].sort((p, q) => p - q)) {
+    const t = turns[n - 1], i = n - 1, px = x(i), py = y(t.input);
+    let text = `+${fmt(t.delta)} ${shortCause(t.cause)}${t.causeDetail ? ' ' + shortDetail(t.causeDetail) : ''}`;
+    if (text.length > 44) text = text.slice(0, 43) + '…';
+    const w = text.length * 5.6, anchor = px > W * 0.62 ? 'end' : 'start';
+    const x0 = anchor === 'end' ? px - w : px;
+    // first free slot above the point, then below it
+    const slots = [0, 1, 2, 3, 4].map(k => py - 8 - 12 * k).filter(v => v >= 10).concat([0, 1, 2, 3].map(k => py + 16 + 12 * k).filter(v => v <= H - B - 2));
+    const ly = slots.find(v => !placed.some(b => x0 < b.x1 && x0 + w > b.x0 && Math.abs(v - b.y) < 12)) ?? slots[0] ?? py - 8;
+    placed.push({ x0, x1: x0 + w, y: ly });
+    svg.append(svgEl('g', { class: 'jump', 'data-n': n, tabindex: 0, onclick: () => openGrowthCause(a, t), onmouseenter: () => show(t), onkeydown: e => { if (e.key === 'Enter') openGrowthCause(a, t); } },
+      svgEl('line', { x1: px, x2: px, y1: y(t.input - t.delta), y2: py, stroke: color, 'stroke-width': 3, 'stroke-linecap': 'round' }),
+      svgEl('circle', { r: 3.5, cx: px, cy: py, fill: color }),
+      svgEl('text', { x: anchor === 'end' ? px - 4 : px + 4, y: ly, 'text-anchor': anchor }, text),
+      svgEl('title', {}, `call ${n}: +${exact(t.delta)} tokens · ${t.cause}${t.causeDetail ? ' ' + t.causeDetail : ''} · click to open line ${t.causeRecord}`)));
+  }
+  svg.append(hover);
+  return { svg, win };
+}
+function growthCauses(g) {
+  if (!g.causes.length) return el('div', { class: 'muted small' }, 'No call grew the context after the first request.');
+  const t = el('table', { class: 'compare growthcauses', title: 'Sum of the positive steps between consecutive calls, grouped by cause label (call 1 excluded)' },
+    el('tr', {}, el('th', {}, 'Cause'), el('th', {}, 'Added'), el('th', {}, 'Calls'), el('th', {}, 'Largest step')));
+  for (const c of g.causes) t.append(el('tr', {}, el('td', { title: c.cause }, shortCause(c.cause)), el('td', {}, fmt(c.tokens)), el('td', {}, c.calls), el('td', {}, fmt(c.largest))));
+  return t;
+}
+function renderGrowth() {
+  const root = $('#growth'); root.innerHTML = '';
+  for (const a of AGENTS) {
+    const ev = D.evidence[a], g = ev?.turns, col = el('div');
+    col.append(el('h4', { style: 'color:var(--' + a + ')' }, AGENT_LABEL[a], g?.turns?.length ? el('span', { class: 'muted small', style: 'font-weight:400;margin-left:8px' },
+      `${g.turns.length} model calls · peak ${fmt(g.peak)} · ${g.compactions} compaction${g.compactions === 1 ? '' : 's'} · ${ev.path.split('/').pop()}`) : ''));
+    if (!ev) { col.append(el('div', { class: 'muted small' }, 'No recorded session for this repository, so there is nothing to plot.')); root.append(col); continue; }
+    if (!g?.turns?.length) { col.append(el('div', { class: 'muted small' }, 'The recorded session has no usage records, so there is nothing to plot.')); root.append(col); continue; }
+    const readout = el('div', { class: 'readout' }, ...growthReadout(a, g, null));
+    const { svg, win } = growthChart(a, g, readout);
+    col.append(svg, readout);
+    col.append(el('div', { class: 'key' },
+      el('span', {}, el('span', { style: `color:var(--${a})` }, '━'), ' context per call'),
+      el('span', {}, '╌ ', win ? `window ${fmt(win.value)} (${win.source})` : 'window not recorded in this session; paste a /context report to draw it'),
+      el('span', {}, el('span', { style: 'color:var(--disabled)' }, '┆'), ` compaction (${g.compactions})`),
+      el('span', {}, `● largest ${g.top.length} jumps, click to open`)));
+    col.append(el('div', { class: 'muted small', style: 'margin-bottom:6px' }, `Source: ${g.source}. Read in ${g.ms} ms.`));
+    col.append(growthCauses(g));
+    root.append(col);
+  }
+}
+
+// ---------------------------------------------------------------- subagents
+// The first request of every thread the chosen sessions spawned: one bar per agent type, the parent for scale.
+// A bar opens that run in the order-of-assembly timeline; source rows say which subagent requests they are also in.
+const RUNS = { codex: D.evidence.codexSubagents ?? null, claude: D.evidence.claudeSubagents ?? null };
+const runById = {};
+for (const a of AGENTS) for (const r of RUNS[a] || []) { runById[r.agentId] = r; for (const s of r.segments) segments[s.id] = s; }
+const timelineRun = { codex: null, claude: null };   // agentId shown in the timeline instead of the session
+const typeLabel = t => t === 'guardian' ? 'guardian review' : t;
+const runSize = ev => ev.measured?.tokens || ev.estimatedTotal || 0;
+const joined = (parts, sep) => parts.flatMap((p, i) => i ? [sep, p] : [p]);
+function runsByType(a) {
+  const out = new Map();
+  for (const r of RUNS[a] || []) { if (!out.has(r.agentType)) out.set(r.agentType, []); out.get(r.agentType).push(r); }
+  return out;
+}
+function stackBar(ev, max, cls, onclick) {
+  const t = {}; for (const s of ev.segments) t[s.kind] = (t[s.kind] || 0) + s.tokens;
+  const sum = Object.values(t).reduce((x, y) => x + y, 0), measured = ev.measured?.tokens || 0, whole = Math.max(sum, measured) || 1;
+  const bar = el('div', { class: 'bar ' + cls, onclick, style: `width:${Math.max(1, whole / max * 100).toFixed(1)}%` });
+  for (const k of Object.keys(t).sort((x, y) => KIND_ORDER[x] - KIND_ORDER[y]))
+    bar.append(el('div', { class: 'seg', style: `width:${(t[k] / whole * 100).toFixed(2)}%;background:${KIND_COLOR[k] || '#999'}`, title: `${KIND_LABEL[k] || k}: ≈${fmt(t[k])} tokens` }));
+  if (measured > sum) bar.append(el('div', { class: 'seg rest', style: `width:${((measured - sum) / whole * 100).toFixed(2)}%`, title: `${fmt(measured - sum)} tokens measured but not in the recorded blocks` }));
+  return bar;
+}
+function sizeCell(ev, extra) {
+  const m = ev.measured?.tokens;
+  return el('div', { class: 'bartotal', title: m ? `Measured: ${ev.measured.source}` : 'No usage record: chars ÷ 4 of the recorded blocks' },
+    el('div', {}, el('b', {}, m ? fmt(m) : '≈' + fmt(ev.estimatedTotal)), el('span', { class: 'muted small' }, m ? ' measured' : ' est.')),
+    el('div', { class: 'muted small' }, [ev.model || 'model not recorded', extra].filter(Boolean).join(' · ')));
+}
+function runTitle(r, i, n) {
+  const p = r.parentRecord;
+  return [`${typeLabel(r.agentType)} run ${i + 1} of ${n}${r.description ? ': ' + r.description : ''}`,
+    `${r.model || 'model not recorded'} · first request ${r.measured ? r.measured.tokens.toLocaleString() + ' tokens, measured' : '≈' + r.estimatedTotal.toLocaleString() + ' tokens, estimated'}`,
+    p?.line ? `spawned by ${p.tool || 'a call'} at line ${p.line} of ${p.file}${p.resultLine ? `, result at line ${p.resultLine}` : ''}` : r.agentType === 'guardian' ? 'started by Codex to review an approval request' : 'spawning call not found in the parent',
+    r.path].join('\n');
+}
+function recordsNote(a, ev) {
+  const n = (RUNS[a] || []).length, ver = ev.session?.cliVersion || '?';
+  return a === 'claude'
+    ? `Claude Code ${ver} writes each subagent run to <session>/subagents/agent-<id>.jsonl with a .meta.json naming its type and spawning call; ${n ? `${n} run${n === 1 ? '' : 's'} recorded, each read up to its first reply` : 'none recorded for this session'}.`
+    : `Codex CLI ${ver} writes each spawned agent and each guardian review as its own rollout whose session_meta names this session in parent_thread_id; ${n ? n + ' found' : 'none found for this session'}.`;
+}
+function renderSubagents() {
+  const root = $('#subagents'); root.innerHTML = '';
+  root.append(el('h3', {}, 'Subagents', el('span', {}, '· the first request of each agent type the sessions above spawned, next to the parent; click a bar for its blocks')));
+  const max = Math.max(1, ...AGENTS.flatMap(a => D.evidence[a] ? [runSize(D.evidence[a]), ...(RUNS[a] || []).map(runSize)] : []));
+  for (const a of AGENTS) {
+    const ev = D.evidence[a], grid = el('div', { class: 'subbars', 'data-agent': a });
+    grid.append(el('div', { class: 'note' }, el('b', { class: 'barlabel ' + a }, AGENT_LABEL[a]), ' · ', ev ? recordsNote(a, ev) : 'No recorded session, so no spawned threads to show.'));
+    if (!ev) { root.append(grid); continue; }
+    const back = () => openRun(a, null);
+    grid.append(el('div', { class: 'who parent' + (timelineRun[a] ? '' : ' active'), title: 'The parent session, for scale', onclick: back }, 'parent session'),
+      stackBar(ev, max, 'parent', back), sizeCell(ev));
+    const types = runsByType(a);
+    if (!types.size) grid.append(el('div', { class: 'note' }, `No subagents in this session. Spawn one and ${LIVE ? 'reload' : 'rebuild this page'}.`));
+    for (const [type, runs] of types) {
+      const first = runs[0], open = () => openRun(a, first.agentId);
+      const shown = runs.find(r => r.agentId === timelineRun[a]);
+      grid.append(el('div', { class: 'who' + (shown ? ' active' : ''), title: runs.map((r, i) => runTitle(r, i, runs.length)).join('\n\n'), onclick: open },
+        el('b', {}, typeLabel(type)), runs.length > 1 ? el('span', { class: 'muted small' }, ` ×${runs.length}`) : null),
+        stackBar(first, max, '', open), sizeCell(first, runs.length > 1 ? `first of ${runs.length} runs` : ''));
+    }
+    root.append(grid);
+  }
+}
+function openRun(a, id) {
+  timelineRun[a] = id;
+  renderSubagents(); renderTimeline();
+  if (id) $('#timeline').closest('section').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+// Above a subagent run's timeline: what it is, where it was spawned, its sibling runs, and the way back.
+function runHeader(a, r) {
+  const runs = runsByType(a).get(r.agentType) || [r], i = runs.indexOf(r), p = r.parentRecord;
+  return el('div', { class: 'runhead' },
+    el('b', {}, `${typeLabel(r.agentType)} subagent`),
+    el('span', { class: 'muted' }, [r.builtIn ? 'built in' : r.agentType === 'guardian' ? null : 'custom agent', p?.line ? `spawned at line ${p.line} of the parent` : null, r.description ? `“${r.description}”` : null].filter(Boolean).join(' · ')),
+    runs.length > 1 ? el('span', {}, 'run ', joined(runs.map((x, k) => el('button', { class: k === i ? 'active' : '', title: runTitle(x, k, runs.length), onclick: () => openRun(a, x.agentId) }, k + 1)), ' ')) : null,
+    el('button', { onclick: () => openRun(a, null) }, '← parent session'));
+}
+// "also in: sweep, Explore (listed)" under a source cell: the subagent requests that carry this file too.
+function alsoIn(s) {
+  const hits = Object.entries(s.evidence?.subagents || {});
+  if (!hits.length) return null;
+  return el('div', { class: 'also' }, 'also in: ', joined(hits.map(([t, x]) =>
+    el('span', { title: `${x.detail || ''}${x.tokens ? ` ≈${fmt(x.tokens)} tokens` : ''}` }, typeLabel(t) + (x.state === 'injected' ? '' : ' (listed)'))), ', '));
+}
+function appendSubagentContext(body, r) {
+  for (const a of AGENTS) for (const [t, x] of Object.entries(r[a]?.evidence?.subagents || {})) {
+    const run = runById[x.run], seg = segments[x.segmentId];
+    const box = el('div', { class: 'evidence' }, el('b', { style: 'color:var(--' + a + ')' }, `${AGENT_LABEL[a]} · ${typeLabel(t)} subagent`, stateChip({ evidence: x })));
+    box.append(el('div', { class: 'small' }, x.detail || ''));
+    if (seg) box.append(el('div', { class: 'small muted', style: 'margin:6px 0 4px' }, `Block #${seg.order} “${seg.label}” · ≈${fmt(seg.tokens)} tokens · line ${seg.record} of ${run?.path.split('/').pop() || 'the run'}`),
+      el('button', { class: 'small', onclick: () => showSegment(seg) }, 'Show the block'), ' ');
+    if (run) box.append(el('button', { class: 'small', onclick: () => openRun(a, run.agentId) }, 'Open the run'));
+    body.append(box);
+  }
+}
+// A growth step caused by a subagent result points at the run whose spawning call or result is that record.
+function appendGrowthRunLink(a, t, box) {
+  if (t.cause !== 'subagent result' || !t.causeRecord) return;
+  const run = (RUNS[a] || []).find(r => r.spawnDepth === 1 && (r.parentRecord?.line === t.causeRecord || r.parentRecord?.resultLine === t.causeRecord));
+  if (run) box.append(el('button', { style: 'margin-top:8px', onclick: () => openRun(a, run.agentId) }, `Open the ${typeLabel(run.agentType)} subagent's first request`));
+}
+
+// ---------------------------------------------------------------- header, warnings, about
+function renderHeader() {
+  $('#where').textContent = `${D.repoName} · ${D.branch} · ${D.cwd}`;
+  const cards = $('#agentcards'); cards.innerHTML = '';
+  for (const a of AGENTS) {
+    const ev = D.evidence[a]; const card = el('div', { class: 'agentcard ' + a });
+    card.append(el('b', {}, AGENT_LABEL[a]));
+    if (!ev) { card.append(el('div', { class: 'muted small' }, 'no recorded session for this repo')); appendSessionPicker(card, a); cards.append(card); continue; }
+    const s = ev.session;
+    card.append(el('div', { class: 'muted small' }, `${ev.model || '?'} · CLI ${s.cliVersion || '?'}${s.effort ? ' · ' + s.effort : ''}`));
+    card.append(el('div', { class: 'big' }, fmt(ev.measured?.tokens || ev.estimatedTotal), el('small', {}, ev.measured ? 'tokens at first request' : 'est. tokens')));
+    card.append(el('div', { class: 'muted small', title: ev.path }, `${s.cwd === D.cwd ? 'this directory' : 'from ' + s.cwd} · ${new Date(s.startedAt).toLocaleDateString()}`));
+    appendSessionPicker(card, a);
+    cards.append(card);
+  }
+}
+function renderWarnings() {
+  const w = $('#warnings'); w.innerHTML = '';
+  if (D.warnings.length) w.append(el('div', { class: 'warn' }, D.warnings.map(x => el('div', {}, x))));
+}
+function renderAbout() {
+  $('#about').innerHTML = `Generated ${D.generatedAt} in ${D.scanMs} ms · ${D.sources.length} sources · ${D.pairs.length} comparisons. Token estimates use chars ÷ 4 on the recorded request text; measured totals come from the agents' own usage records. “Injected” means the file text appears verbatim in the first request; “in catalog” means only its name and description do; “behavior” means it steers the agent locally and is not sent. Settings and transcripts are shown with sensitive fields redacted, but this page still contains your private configuration: keep it local.`;
+}
+
+// ---------------------------------------------------------------- session picker
+// One dropdown per agent card. Served pages switch through ?codex=<id>&claude=<id>, which rescans, so reload and
+// Back keep the choice. A static page lists the sessions but cannot switch.
+const SESSIONS = D.sessions || { codex: [], claude: [], selected: {} };
+const LIVE = !!D.live && /^https?:$/.test(location.protocol);
+const pickKey = storeKey + ':sessions';
+const loadPicks = () => { try { return JSON.parse(localStorage.getItem(pickKey) || '{}'); } catch (e) { return {}; } };
+const savePicks = picks => { try { localStorage.setItem(pickKey, JSON.stringify(picks)); } catch (e) {} };
+const RANK_LABEL = { 2: 'This directory', 1: 'This repository', 0: 'Other worktrees' };
+const pad2 = n => String(n).padStart(2, '0');
+function sessionLabel(e) {
+  const d = new Date(e.started || e.updated);
+  const when = isNaN(d) ? e.id : `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const prompt = e.firstPrompt ? `"${e.firstPrompt.length > 60 ? e.firstPrompt.slice(0, 59) + '…' : e.firstPrompt}"` : null;
+  const tok = e.measured != null ? e.measured.toLocaleString('en-US') + ' tok' : null;
+  return [when, e.model || '?', (e.cliVersion || '?').replace(/\.0$/, ''), tok, prompt].filter(Boolean).join(' · ') + (e.auto ? ' (newest)' : '');
+}
+function sessionTitle(e) {
+  return [e.path, 'launched in ' + (e.cwd || '?'), `last written ${new Date(e.updated).toLocaleString()} · ${fmt(e.sizeBytes)} bytes`,
+    e.measured != null ? `first request: ${e.measured.toLocaleString('en-US')} tokens, measured by the agent` : 'first request: no usage record in the bytes read', e.firstPrompt].filter(Boolean).join('\n');
+}
+function appendSessionPicker(card, a) {
+  const list = SESSIONS[a] || []; const selected = SESSIONS.selected?.[a] || null;
+  if (!list.length && !selected) return;
+  const chosen = new URLSearchParams(location.search).get(a);
+  const auto = list.find(e => e.auto);
+  // autocomplete=off: Back/Forward must show the loaded session, not the browser's restored form value.
+  const sel = el('select', { 'aria-label': AGENT_LABEL[a] + ' session', autocomplete: 'off', onchange: () => chooseSession(a, sel.value) });
+  if (selected && !list.some(e => e.id === selected)) sel.append(el('option', { value: selected }, selected + ' (loaded)'));
+  for (const rank of [2, 1, 0]) {
+    const group = list.filter(e => e.rank === rank);
+    if (group.length) sel.append(el('optgroup', { label: RANK_LABEL[rank] }, group.map(e => el('option', { value: e.id, title: sessionTitle(e) }, sessionLabel(e)))));
+  }
+  sel.value = selected || '';
+  const newest = el('button', { onclick: () => chooseSession(a, null) }, 'newest');
+  if (!LIVE) {
+    sel.disabled = newest.disabled = true;
+    sel.title = newest.title = `Static page: pick a session with --${a}-session FILE, or serve the page (make context-stack) to switch here.`;
+  } else {
+    newest.disabled = !chosen && (!auto || auto.id === selected);
+    newest.title = newest.disabled ? 'Already showing the newest session' : 'Clear the choice and show the newest session';
+    sel.title = 'Recorded sessions for this directory, newest first. Tokens are the measured first request.';
+  }
+  card.append(el('div', { class: 'picker' }, sel, newest));
+}
+// Remembers the whole choice being navigated to, so a pick undone with Back cannot come back later.
+function chooseSession(a, id) {
+  const url = new URL(location.href);
+  if (id) url.searchParams.set(a, id); else url.searchParams.delete(a);
+  savePicks(Object.fromEntries(AGENTS.filter(x => url.searchParams.get(x)).map(x => [x, url.searchParams.get(x)])));
+  document.body.classList.add('switching');
+  document.querySelectorAll('.picker select, .picker button').forEach(n => { n.disabled = true; });
+  location.assign(url.href);
+}
+// A remembered choice applies on a load without that parameter, never on Back/Forward, and only while it is listed.
+function applyRememberedSessions() {
+  if (!LIVE || performance.getEntriesByType?.('navigation')[0]?.type === 'back_forward') return;
+  const params = new URLSearchParams(location.search); const picks = loadPicks(); let changed = false;
+  for (const a of AGENTS) {
+    const id = picks[a];
+    if (!id || params.has(a) || id === SESSIONS.selected?.[a] || !(SESSIONS[a] || []).some(e => e.id === id)) continue;
+    params.set(a, id); changed = true;
+  }
+  if (changed) location.replace(location.pathname + '?' + params);
+}
+// Coming back to the tab refreshes the lists (no rescan), so a session started meanwhile shows up.
+let sessionsFetchedAt = Date.now();
+async function refreshSessions() {
+  if (!LIVE || Date.now() - sessionsFetchedAt < 5000) return;
+  sessionsFetchedAt = Date.now();
+  try {
+    const res = await fetch('/api/sessions', { cache: 'no-store' });
+    if (!res.ok) return;
+    const fresh = await res.json();
+    for (const a of AGENTS) SESSIONS[a] = fresh[a] || [];
+    renderHeader();
+  } catch (e) {}
+}
+window.addEventListener('focus', refreshSessions);
+applyRememberedSessions();
+
+// ---------------------------------------------------------------- wiring
+$('#filter').value = state.filter; $('#onlyDiff').checked = state.onlyDiff; $('#hideAbsent').checked = state.hideAbsent;
+$('#filter').addEventListener('input', e => { state.filter = e.target.value; save(); renderStack(); });
+$('#onlyDiff').addEventListener('change', e => { state.onlyDiff = e.target.checked; save(); renderStack(); });
+$('#hideAbsent').addEventListener('change', e => { state.hideAbsent = e.target.checked; save(); renderStack(); });
+$('#expandAll').addEventListener('click', () => { document.querySelectorAll('#layers details').forEach(d => d.open = true); });
+$('#collapseAll').addEventListener('click', () => { document.querySelectorAll('#layers details').forEach(d => d.open = false); });
+$('#modeEst').addEventListener('click', () => { state.mode = 'est'; save(); renderComposition(); renderStack(); });
+$('#modeReport').addEventListener('click', () => { if (!state.report) { $('#reportBox').open = true; return; } state.mode = 'report'; save(); renderComposition(); renderStack(); });
+$('#reportApply').addEventListener('click', () => {
+  const rep = parseReport($('#reportText').value);
+  if (!rep) { $('#reportSummary').textContent = 'That does not look like a /context report (needs the “Estimated usage by category” table).'; return; }
+  state.report = rep; state.mode = 'report'; save();
+  $('#reportSummary').textContent = `${rep.categories.length} categories, ${rep.tools.length} tools, ${rep.skills.length} skills, ${rep.memory.length} memory files, ${rep.agents.length} agents.`;
+  renderComposition(); renderStack(); renderInspector();
+});
+$('#reportClear').addEventListener('click', () => { state.report = null; state.mode = 'est'; $('#reportText').value = ''; $('#reportSummary').textContent = ''; save(); renderComposition(); renderStack(); renderInspector(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#inspector').classList.remove('open'); if (e.key === '/' && document.activeElement.tagName !== 'INPUT' && document.activeElement.tagName !== 'TEXTAREA') { e.preventDefault(); $('#filter').focus(); } });
+
+if (D.contextReport && !state.report) { const rep = parseReport(D.contextReport); if (rep) { state.report = rep; $('#reportText').value = D.contextReport; } }
+if (D.capture || D.contextReportFrom) $('#reportBox p').after(el('p', { class: 'small', title: D.capture ? 'by-session marker → ' + D.capture.snapshot : 'system local_command record in ' + D.evidence.claude.path }, (D.capture ? `Totals and blocks were captured automatically at ${new Date(D.capture.capturedAt).toLocaleString()}; ` : '') + (D.contextReportFrom ? `${D.capture ? 'the' : 'The'} /context report this session recorded at ${new Date(D.contextReportFrom.at).toLocaleString()} is loaded below.` : 'run /context in this session, or paste a report, for per-skill measured counts.')));
+ROWS = buildRows();
+renderHeader(); renderWarnings(); renderComposition(); renderStack(); renderInspector(); renderTimeline(); renderGrowth(); renderAbout();
+renderSubagents();
+$('#reportApply').addEventListener('click', renderGrowth); $('#reportClear').addEventListener('click', renderGrowth); // a pasted report can supply Claude's window
+console.log('context-stack ready', { sources: D.sources.length, pairs: D.pairs.length, rows: ROWS.length });
+})();
+</script>
+</body>
+</html>

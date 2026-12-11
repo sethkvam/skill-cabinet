@@ -1,0 +1,55 @@
+{
+  "starter": ["diagnosing-bugs", "pr-writing", "progress-check", "useful-tests"],
+  "groups": [
+    {
+      "id": "ai-decisions",
+      "name": "AI decisions",
+      "description": "TypeSafe/Jev integration, current-source research, and proportional validation. Companion skills are optional selections.",
+      "skills": ["typesafe-ai", "research", "useful-tests"],
+      "requires": "typesafe-ai"
+    },
+    {
+      "id": "starter",
+      "name": "Starter skills",
+      "description": "A small first selection: diagnosis, commit and PR writing, progress updates, and proportional tests.",
+      "skills": ["diagnosing-bugs", "pr-writing", "progress-check", "useful-tests"],
+      "basis": "example"
+    },
+    {
+      "id": "engineering",
+      "name": "Engineering workflow",
+      "description": "Diagnosis, implementation, tests, review, and shipping. A suggested mix; choose the methods you prefer.",
+      "skills": ["diagnosing-bugs", "implement", "useful-tests", "tdd", "code-review", "pr-writing", "git-ship"]
+    },
+    {
+      "id": "planning",
+      "name": "Planning & architecture",
+      "description": "Discovery, decision maps, specifications, and architecture review.",
+      "skills": ["research", "grill-me", "wayfinder", "wayfinder-maps", "domain-modeling", "to-spec", "to-tickets", "arch-review", "codebase-design"]
+    },
+    {
+      "id": "apple",
+      "name": "Apple development",
+      "description": "Several authors cover Swift and Apple APIs. Treat overlapping experts as choices.",
+      "match": "swift|xcode|app-intents|apple-|core-data|app-resizability|document-based"
+    },
+    {
+      "id": "design",
+      "name": "Design & motion",
+      "description": "Planning, visual review, UI experiments, and animation.",
+      "match": "design|animat|prototype|visual-|mobile-native"
+    },
+    {
+      "id": "handoff",
+      "name": "Sessions & handoffs",
+      "description": "Save context and coordinate work across agents.",
+      "skills": ["claude-handoff", "handoff", "save-session", "resume-session", "progress-check", "lead-dev-orchestrator"]
+    },
+    {
+      "id": "plannotator",
+      "name": "Plannotator",
+      "description": "Review and annotate plans, diffs, and documents with the Plannotator tool.",
+      "match": "^plannotator"
+    }
+  ]
+}

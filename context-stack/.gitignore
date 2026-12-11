@@ -1,0 +1,5 @@
+# Generated pages and data describe this machine's private configuration.
+context-stack.html
+context-stack*.json
+*.lite.html
+__pycache__/
