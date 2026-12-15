@@ -12,7 +12,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { applyPrepared, prepareEdit } from "./activation";
 
 type Row = Record<string, any>;
-type Agent = "claude" | "codex";
+type Agent = "claude" | "codex" | "antigravity";
 type Reader = { agent: Agent; status: "read" | "ignored" | "imported"; note: string };
 export type ConfigFile = {
   path: string;
@@ -31,6 +31,7 @@ export type ConfigFile = {
 };
 
 const MAX_BYTES = 512 * 1024;
+const ANTIGRAVITY_RULE_CAP = 24_000;
 const MAX_IMPORT_HOPS = 4;
 const sha = (data: Buffer | string) =>
   createHash("sha256").update(data).digest("hex");
@@ -90,6 +91,60 @@ export function parseImports(text: string, file: string, home: string) {
   return found;
 }
 
+// Antigravity expands `@[label](path)` includes in rule files outside code blocks.
+export function parseAntigravityImports(text: string, file: string, home: string) {
+  const prose = text
+    .replace(/^(```|~~~)[\s\S]*?^\1/gm, "")
+    .replace(/`[^`\n]*`/g, "");
+  const found: { raw: string; path: string }[] = [];
+  for (const match of prose.matchAll(/@\[[^\]]*\]\(([^)\s]+)\)/g)) {
+    const raw = match[1];
+    if (!raw || /^https?:\/\//i.test(raw)) continue;
+    const path = raw.startsWith("~/")
+      ? join(home, raw.slice(2))
+      : isAbsolute(raw)
+        ? raw
+        : resolve(dirname(file), raw);
+    found.push({ raw, path });
+  }
+  return found;
+}
+
+function antigravityRuleCapNote(size: number, note: string) {
+  return size > ANTIGRAVITY_RULE_CAP
+    ? `${note} Over Antigravity's 24 KB per-rule cap (truncated on line boundaries).`
+    : note;
+}
+
+function antigravityModularRuleNote(real: string | null, size: number) {
+  let base = "Modular rule (always on).";
+  if (real && size <= MAX_BYTES) {
+    try {
+      const raw = readFileSync(real, "utf8");
+      const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+      if (match) {
+        const meta = Bun.YAML.parse(match[1]) as Row;
+        const trigger = typeof meta?.trigger === "string" ? meta.trigger : "";
+        if (trigger === "glob") {
+          const globs = Array.isArray(meta.globs)
+            ? meta.globs.join(", ")
+            : typeof meta.globs === "string"
+              ? meta.globs
+              : "";
+          base = globs ? `Modular rule (glob: ${globs}).` : "Modular rule (glob).";
+        } else if (trigger === "model_decision") {
+          base = "Modular rule (model decision).";
+        } else if (trigger === "manual") {
+          base = "Modular rule (manual @-mention).";
+        } else if (trigger === "always_on") {
+          base = "Modular rule (always on).";
+        }
+      }
+    } catch {}
+  }
+  return antigravityRuleCapNote(size, base);
+}
+
 function claudeInstructionMode(home: string) {
   try {
     const settings = JSON.parse(
@@ -141,6 +196,16 @@ export function configInventory(db: Database, home: string, repo: string | null)
 
   const codexHome = join(home, ".codex");
   const override = describe(join(codexHome, "AGENTS.override.md"), repo);
+  const agyEntry = (path: string, role: string, note: string) => {
+    const item = entry(path, role, [], repo);
+    item.readers.push(
+      on(
+        "antigravity",
+        item.format === "markdown" ? antigravityRuleCapNote(item.size, note) : note,
+      ),
+    );
+    return item;
+  };
   const global: ConfigFile[] = [
     entry(join(home, ".claude/CLAUDE.md"), "Personal instructions", [
       claudeOff
@@ -163,6 +228,41 @@ export function configInventory(db: Database, home: string, repo: string | null)
     entry(join(codexHome, "config.toml"), "Configuration", [
       on("codex", "Models, MCP servers, plugins, skill visibility, and trusted projects."),
     ], repo),
+    agyEntry(
+      join(home, ".gemini/GEMINI.md"),
+      "Antigravity global instructions",
+      "Loaded in every project.",
+    ),
+    agyEntry(
+      join(home, ".gemini/AGENTS.md"),
+      "Antigravity global instructions",
+      "Loaded in every project.",
+    ),
+    agyEntry(
+      join(home, ".gemini/config/GEMINI.md"),
+      "Antigravity config instructions",
+      "Loaded from ~/.gemini/config/ in every project.",
+    ),
+    agyEntry(
+      join(home, ".gemini/config/AGENTS.md"),
+      "Antigravity config instructions",
+      "Loaded from ~/.gemini/config/ in every project.",
+    ),
+    agyEntry(
+      join(home, ".gemini/config/skills.json"),
+      "Antigravity skill manifest",
+      "Registers extra global skill folders, includes, and excludes.",
+    ),
+    agyEntry(
+      join(home, ".gemini/config/config.json"),
+      "Antigravity configuration",
+      "Plugin enablement and Antigravity preferences.",
+    ),
+    agyEntry(
+      join(home, ".gemini/antigravity-cli/settings.json"),
+      "Antigravity CLI settings",
+      "CLI model provider, display options, and defaults.",
+    ),
   ];
   const rules = join(home, ".claude/rules");
   if (existsSync(rules) && statSync(rules).isDirectory())
@@ -174,6 +274,15 @@ export function configInventory(db: Database, home: string, repo: string | null)
             : on("claude", "User rule; loads in every project unless scoped by paths."),
         ], repo),
       );
+  const agyGlobalRules = join(home, ".gemini/config/rules");
+  if (existsSync(agyGlobalRules) && statSync(agyGlobalRules).isDirectory())
+    for (const name of readdirSync(agyGlobalRules).filter((n) => n.endsWith(".md")).sort()) {
+      const ruleFile = entry(join(agyGlobalRules, name), "Antigravity global rule", [], repo);
+      ruleFile.readers.push(
+        on("antigravity", antigravityModularRuleNote(ruleFile.real, ruleFile.size)),
+      );
+      global.push(ruleFile);
+    }
 
   const projects = [
     ...new Set<string>([
@@ -203,13 +312,28 @@ export function configInventory(db: Database, home: string, repo: string | null)
           : hasClaude
             ? off("claude", "A CLAUDE.md or CLAUDE.local.md is present, so Claude reads that instead.")
             : on("claude", "No CLAUDE.md is present, so Claude reads AGENTS.md.");
-    const files = [
-      entry(p("AGENTS.md"), "Shared project instructions", [
-        projectOverride.exists && !projectOverride.empty
-          ? off("codex", "AGENTS.override.md in this folder takes precedence.")
-          : on("codex", "Project root instructions."),
-        claudeReadsAgents,
-      ], repo),
+    const projectAgents = entry(p("AGENTS.md"), "Shared project instructions", [
+      projectOverride.exists && !projectOverride.empty
+        ? off("codex", "AGENTS.override.md in this folder takes precedence.")
+        : on("codex", "Project root instructions."),
+      claudeReadsAgents,
+    ], repo);
+    projectAgents.readers.push(
+      on(
+        "antigravity",
+        antigravityRuleCapNote(
+          projectAgents.size,
+          "Project root instructions; loaded alongside GEMINI.md.",
+        ),
+      ),
+    );
+    const files: ConfigFile[] = [
+      projectAgents,
+      agyEntry(
+        p("GEMINI.md"),
+        "Antigravity project instructions",
+        "Project root instructions; loaded alongside AGENTS.md.",
+      ),
       entry(p("AGENTS.override.md"), "Codex override", [
         projectOverride.exists && !projectOverride.empty
           ? on("codex", "Replaces AGENTS.md in this folder.")
@@ -224,6 +348,21 @@ export function configInventory(db: Database, home: string, repo: string | null)
       entry(p("CLAUDE.local.md"), "Personal project instructions", [
         claudeOff ? off("claude", "managed-only") : on("claude", "Personal; keep it out of Git."),
       ], repo),
+      agyEntry(
+        p(".agents/GEMINI.md"),
+        "Antigravity project instructions (.agents)",
+        "Loaded alongside root rules.",
+      ),
+      agyEntry(
+        p(".agents/AGENTS.md"),
+        "Antigravity project instructions (.agents)",
+        "Loaded alongside root rules.",
+      ),
+      agyEntry(
+        p(".agents/skills.json"),
+        "Antigravity project skill manifest",
+        "Registers extra project skill folders, includes, and excludes.",
+      ),
       entry(p(".claude/settings.json"), "Project settings", [
         on("claude", "Shared project settings."),
       ], repo),
@@ -236,45 +375,69 @@ export function configInventory(db: Database, home: string, repo: string | null)
           : off("codex", "Loaded only for trusted projects."),
       ], repo),
     ];
+    for (const [relDir, role] of [
+      [".agents/rules", "Antigravity project rule"],
+      [".agent/rules", "Antigravity legacy project rule"],
+    ] as const) {
+      const ruleDir = p(relDir);
+      if (existsSync(ruleDir) && statSync(ruleDir).isDirectory())
+        for (const name of readdirSync(ruleDir).filter((n) => n.endsWith(".md")).sort()) {
+          const ruleFile = entry(join(ruleDir, name), role, [], repo);
+          ruleFile.readers.push(
+            on("antigravity", antigravityModularRuleNote(ruleFile.real, ruleFile.size)),
+          );
+          files.push(ruleFile);
+        }
+    }
     locations.push({ id: project, label: basename(project), path: project, files });
   }
 
-  // Expand Claude imports from every file Claude reads, up to four hops.
+  // Expand Claude `@path` and Antigravity `@[label](path)` imports, up to four hops.
   for (const location of locations) {
     const byPath = new Map(location.files.map((f) => [f.path, f]));
-    const queue = location.files
-      .filter(
-        (f) =>
-          f.format === "markdown" &&
-          f.exists &&
-          f.readers.some((r) => r.agent === "claude" && r.status !== "ignored"),
-      )
-      .map((f) => ({ file: f, hops: 0 }));
-    const seen = new Set<string>();
-    while (queue.length) {
-      const { file, hops } = queue.shift()!;
-      if (seen.has(file.path) || !file.real || file.size > MAX_BYTES) continue;
-      seen.add(file.path);
-      file.imports = parseImports(readFileSync(file.real, "utf8"), file.path, home).map(
-        (i) => ({ ...i, exists: existsSync(i.path) && statSync(i.path).isFile() }),
-      );
-      if (hops >= MAX_IMPORT_HOPS) continue;
-      for (const i of file.imports) {
-        if (!i.exists || !i.path.endsWith(".md")) continue;
-        const note = `Imported by ${file.path.replace(home, "~")}.`;
-        let target = byPath.get(i.path);
-        if (!target) {
-          target = entry(i.path, "Imported instructions", [], repo);
-          location.files.push(target);
-          byPath.set(i.path, target);
+    const expandFor = (
+      agent: "claude" | "antigravity",
+      parser: (text: string, file: string, home: string) => { raw: string; path: string }[],
+    ) => {
+      const queue = location.files
+        .filter(
+          (f) =>
+            f.format === "markdown" &&
+            f.exists &&
+            f.readers.some((r) => r.agent === agent && r.status !== "ignored"),
+        )
+        .map((f) => ({ file: f, hops: 0 }));
+      const seen = new Set<string>();
+      while (queue.length) {
+        const { file, hops } = queue.shift()!;
+        if (seen.has(file.path) || !file.real || file.size > MAX_BYTES) continue;
+        seen.add(file.path);
+        const found = parser(readFileSync(file.real, "utf8"), file.path, home).map(
+          (i) => ({ ...i, exists: existsSync(i.path) && statSync(i.path).isFile() }),
+        );
+        for (const item of found)
+          if (!file.imports.some((e) => e.raw === item.raw && e.path === item.path))
+            file.imports.push(item);
+        if (hops >= MAX_IMPORT_HOPS) continue;
+        for (const i of found) {
+          if (!i.exists || !i.path.endsWith(".md")) continue;
+          const note = `Imported by ${file.path.replace(home, "~")}.`;
+          let target = byPath.get(i.path);
+          if (!target) {
+            target = entry(i.path, "Imported instructions", [], repo);
+            location.files.push(target);
+            byPath.set(i.path, target);
+          }
+          const existing = target.readers.find((r) => r.agent === agent);
+          if (!existing) target.readers.push({ agent, status: "imported", note });
+          else if (existing.status === "ignored")
+            Object.assign(existing, { status: "imported", note });
+          queue.push({ file: target, hops: hops + 1 });
         }
-        const claude = target.readers.find((r) => r.agent === "claude");
-        if (!claude) target.readers.push({ agent: "claude", status: "imported", note });
-        else if (claude.status === "ignored")
-          Object.assign(claude, { status: "imported", note });
-        queue.push({ file: target, hops: hops + 1 });
       }
-    }
+    };
+    expandFor("claude", parseImports);
+    expandFor("antigravity", parseAntigravityImports);
   }
   return { claude_instruction_mode: mode, locations };
 }

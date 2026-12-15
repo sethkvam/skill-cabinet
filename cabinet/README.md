@@ -1,8 +1,8 @@
 # Skill cabinet
 
 A local SQLite catalog and loopback web UI for seeing, saving, resetting, and
-reapplying the skills Codex and Claude Code load, and for reading and editing
-their instruction and configuration files. The design notes are in
+reapplying the skills Codex, Claude Code, and Antigravity load, and for reading
+and editing their instruction and configuration files. The design notes are in
 [docs/design](../docs/design/README.md).
 
 ## Run it
@@ -57,7 +57,8 @@ The cabinet has five tabs.
 
 1. **Installed** shows what one agent sees now, globally or in one project:
    local skills that are on, local skills that are off, and skills from plugins
-   and providers. Choose **Claude Code** or **Codex** and a place.
+   and providers. Choose **Claude Code**, **Codex**, or **Antigravity** and a
+   place.
 2. **Save as profile** records the local skills that are on as a profile
    (including Claude's `name-only` and `user-invocable-only` modes).
 3. **Turn all off…** offers to save that profile first, then previews one
@@ -74,8 +75,9 @@ The cabinet has five tabs.
    opens the Library in edit mode with checkboxes and a sticky Save bar;
    **Preview and apply**, **Rename**, and **Delete** act on the profile.
    **New profile** can start from what is on now.
-7. **Instructions & config** lists the AGENTS.md, CLAUDE.md, and settings files
-   for each place and which agent reads each one. See
+7. **Instructions & config** lists the AGENTS.md, CLAUDE.md, GEMINI.md,
+   modular rules, and settings files for each place and which agent reads each
+   one. See
    [Instructions and configuration files](#instructions-and-configuration-files).
 8. **History** lists every apply, reset, and file edit with **Undo**.
 
@@ -102,22 +104,28 @@ The install hash uses the skills CLI's own algorithm (sorted relative paths and
 file bytes), so the comparison works offline. A project's own
 `skills-lock.json` is used for skills in that project.
 
-The **Installed** tab and the Library's **Show** filter separate Claude Code
-from Codex; the place selector and the Library's location filter separate the
-global scope (`~/.claude/skills`, `~/.agents/skills`, `~/.codex/skills`, and
-installed plugins) from each project. Projects come from Codex trusted projects
-in `~/.codex/config.toml`, the project keys in `~/.claude.json`, project working
-sets, and search folders. Choose **Find more projects…** on the Installed tab to add search folders
-such as `~/__projects`. The search looks up to four folders deep for
-`.claude/skills` and `.agents/skills`, skips hidden and dependency folders, and
-stops after 20,000 folders per search folder. Only directories that contain skill folders are listed.
+The **Installed** tab and the Library's **Show** filter separate Claude Code,
+Codex, and Antigravity; the place selector and the Library's location filter
+separate the global scope (`~/.claude/skills`, `~/.agents/skills`,
+`~/.codex/skills`, `~/.gemini/config/skills`, `~/.gemini/antigravity/skills`,
+`~/.gemini/config/skills.json`, and installed plugins) from each project.
+Projects come from Codex trusted projects in `~/.codex/config.toml`, the project
+keys in `~/.claude.json`, project working sets, and search folders. Choose
+**Find more projects…** on the Installed tab to add search folders such as
+`~/__projects`. The search looks up to four folders deep for `.claude/skills`,
+`.agents/skills`, `.agent/skills`, and `.agents/skills.json`, skips hidden and
+dependency folders, and stops after 20,000 folders per search folder. Only
+directories that contain skill folders or manifests are listed.
 
 Claude Code plugins come from `~/.claude/plugins/installed_plugins.json`, with
 their enabled state from `enabledPlugins`. Their latest version is read offline
 from the marketplace clone Claude keeps under `~/.claude/plugins/marketplaces`,
 so it is as current as Claude's last marketplace refresh. Codex plugin skills
 count as installed when `~/.codex/config.toml` lists the plugin; other cached
-plugin files stay uninstalled.
+plugin files stay uninstalled. Antigravity local plugins under
+`~/.gemini/config/plugins` and `.agents/plugins` read their enabled state from
+`~/.gemini/config/config.json` (`plugins.<name>.enabled`, falling back to
+`plugin.json`).
 
 **Check for updates** compares each locked or `UPSTREAM.md` skill folder at its
 installed revision with the same folder at the upstream default branch, using
@@ -223,8 +231,10 @@ lists folded copies; each skill's details list every copy and why it is folded.
 Schema version 3 adds `later_sources` and `skill_candidates` while retaining
 existing profiles, groups, and apply history. Version 4 adds customization
 columns and `upstream_status`. Version 5 adds family columns, the update
-check's exact-match flag, and per-skill listing modes in profiles. Back up the database with the server stopped
-before switching versions; older cabinet code rejects a newer schema.
+check's exact-match flag, and per-skill listing modes in profiles. Version 6
+adds Antigravity to the `exposures` and `profiles` agent constraints. Back up
+the database with the server stopped before switching versions; older cabinet
+code rejects a newer schema.
 
 ## Instructions and configuration files
 
@@ -232,19 +242,23 @@ The **Instructions & config** tab lists these files for the global place and
 each project the cabinet knows (projects with skills and Codex trusted
 projects), and states which agent reads each:
 
-| Place   | Claude Code                                                                                           | Codex                                                               |
-| ------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| Global  | `~/.claude/CLAUDE.md`, `~/.claude/rules/*.md`, `~/.claude/settings.json`                              | `~/.codex/AGENTS.override.md` or else `~/.codex/AGENTS.md`, `~/.codex/config.toml` |
-| Project | `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, `.claude/settings.json`, `.claude/settings.local.json`, and `AGENTS.md` when no CLAUDE file is present | `AGENTS.override.md` or else `AGENTS.md`, `.codex/config.toml` (trusted projects) |
+| Place   | Claude Code                                                                                           | Codex                                                               | Antigravity |
+| ------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | ----------- |
+| Global  | `~/.claude/CLAUDE.md`, `~/.claude/rules/*.md`, `~/.claude/settings.json`                              | `~/.codex/AGENTS.override.md` or else `~/.codex/AGENTS.md`, `~/.codex/config.toml` | `~/.gemini/GEMINI.md`, `~/.gemini/AGENTS.md`, `~/.gemini/config/{GEMINI,AGENTS}.md`, `~/.gemini/config/rules/*.md`, `~/.gemini/config/{skills,config}.json`, `~/.gemini/antigravity-cli/settings.json` |
+| Project | `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, `.claude/settings.json`, `.claude/settings.local.json`, and `AGENTS.md` when no CLAUDE file is present | `AGENTS.override.md` or else `AGENTS.md`, `.codex/config.toml` (trusted projects) | `GEMINI.md`, `AGENTS.md`, `.agents/{GEMINI,AGENTS}.md`, `.agents/rules/*.md` (and legacy `.agent/rules/*.md`), `.agents/skills.json` |
 
 Claude's `AGENTS.md` rule follows the **Project instructions** setting
 (`pluginConfigs` → `cc-plugin-agents-md@builtin` in `~/.claude/settings.json`).
-`@path` imports in files Claude reads are listed and followed up to four hops,
-skipping code spans and fenced blocks, so a shared `~/.agents/AGENTS.md`
-imported by `~/.claude/CLAUDE.md` appears as imported. Only the project root
-is checked; nested and parent-directory instruction files are not listed. See
-[Codex AGENTS.md](https://developers.openai.com/codex/guides/agents-md) and
-[Claude Code memory](https://code.claude.com/docs/en/memory).
+`@path` imports in files Claude reads and `@[label](path)` includes in files
+Antigravity reads are listed and followed up to four hops, skipping code spans
+and fenced blocks, so a shared `~/.agents/AGENTS.md` imported by
+`~/.claude/CLAUDE.md` appears as imported. Modular Antigravity rules show their
+frontmatter trigger (`always_on`, `glob`, `model_decision`, `manual`), and
+Antigravity rule files over 24 KB note the per-file truncation cap. Only the
+project root is checked; nested and parent-directory instruction files are not
+listed. See [Codex AGENTS.md](https://developers.openai.com/codex/guides/agents-md),
+[Claude Code memory](https://code.claude.com/docs/en/memory), and
+[Antigravity rules](https://antigravity.google/docs/rules).
 
 Saving a file is a journaled write like Apply. The server accepts only a path
 from that list, rejects invalid JSON or TOML, and refuses the write if the file
@@ -265,10 +279,15 @@ Interrupted applies or undo operations remain in history for recovery with Undo.
 Recover an interrupted operation before applying another profile.
 
 Existing skill folders and links are never replaced or removed by Apply. Unselected
-exposed local skills are disabled through settings. Undo removes only links that
-the selected apply created, restores settings exactly, and removes empty directories
-it created. Provider-managed skills and Claude's `synced` folder stay with the provider.
-Choosing skills for a profile edits the saved profile only; only Apply changes the target agent.
+exposed local skills are disabled through settings (for Antigravity, through
+`skills.json` `exclude`/`include_only` entries; auto-discovered Antigravity
+folders have no settings-level disable flag, so previews warn on unselected
+auto-discovered skills and block **Turn all off** when auto-discovered skills
+would remain active). Undo removes only links that the selected apply created,
+restores settings exactly, and removes empty directories it created.
+Provider-managed skills and Claude's `synced` folder stay with the provider.
+Choosing skills for a profile edits the saved profile only; only Apply changes
+the target agent.
 
 Codex entries are merged by exact path, including observed aliases. Unrelated
 settings values and Claude hooks/permissions are preserved. Bun's supported TOML

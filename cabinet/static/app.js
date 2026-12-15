@@ -7,7 +7,11 @@ const esc = (value) =>
         c
       ],
   );
-const AGENTS = { claude: "Claude Code", codex: "Codex" };
+const AGENTS = {
+  claude: "Claude Code",
+  codex: "Codex",
+  antigravity: "Antigravity",
+};
 const CUSTOMIZATION = {
   custom: "Custom",
   modified: "Modified",
@@ -435,7 +439,7 @@ function renderOverview() {
   $("#setup-lists").innerHTML = `
     <section class="setup-group" id="setup-on"><h3>On · ${on.length}</h3>${list(on, "No local skills are on here.")}</section>
     <details class="setup-group" id="setup-off"><summary><h3>Turned off · ${off.length}</h3></summary>${list(off, "Nothing is turned off.")}</details>
-    <details class="setup-group" id="setup-managed"><summary><h3>From plugins and providers · ${managed.length}</h3></summary><p class="muted">Plugins, synced, and bundled skills. Their provider controls them (Claude Code's /plugin, or Codex's plugin settings), so profiles and resets leave them alone.</p>${list(managed, "None.")}</details>`;
+    <details class="setup-group" id="setup-managed"><summary><h3>From plugins and providers · ${managed.length}</h3></summary><p class="muted">Plugins, synced, and bundled skills. Their provider controls them (Claude Code's /plugin, Codex's plugin settings, or Antigravity's config.json), so profiles and resets leave them alone.</p>${list(managed, "None.")}</details>`;
   bindRows($("#setup-lists"));
 }
 function bindRunButtons(root) {
@@ -524,6 +528,7 @@ function libraryRows() {
     switch (show) {
       case "claude":
       case "codex":
+      case "antigravity":
         return rows.some((e) => e.agent === show);
       case "none":
         return !rows.length;
@@ -879,12 +884,20 @@ async function previewTarget(id) {
   $("#apply-plan").textContent = plan.profile.reset ? "Turn all off" : "Apply profile";
   $("#apply-plan").disabled = !!plan.blockers.length || !plan.change_count;
   $("#plan-title").textContent = plan.profile.name;
+  const planSummary =
+    plan.profile.agent === "antigravity"
+      ? plan.profile.reset
+        ? `Excludes ${plural(offCount, "skills.json skill")} for ${esc(targetLabel(plan.profile.agent, profilePlace(plan.profile)))}.`
+        : `Adds ${plural(plan.links.length, "skill link")} and updates ${plural(plan.settings.length, "skills.json entry")} for ${esc(targetLabel(plan.profile.agent, profilePlace(plan.profile)))}.`
+      : plan.profile.reset
+        ? `Sets all ${plural(offCount, "local skill")} for ${esc(targetLabel(plan.profile.agent, profilePlace(plan.profile)))} to off.`
+        : `Turns on ${plural(onCount, "skill")} and turns off ${plural(offCount, "other local skill")} for ${esc(targetLabel(plan.profile.agent, profilePlace(plan.profile)))}.`;
   $("#plan-content").innerHTML = `<div class="plan-message">${plan.blockers.length ? "Blocked · resolve the items below" : plan.change_count ? `${plural(plan.change_count, "file change")} ready` : "Already matches the files on disk"} · ${plural(plan.links.length, "new link")}</div>
-    <p class="muted">${plan.profile.reset ? `Sets all ${plural(offCount, "local skill")} for ${esc(targetLabel(plan.profile.agent, profilePlace(plan.profile)))} to off.` : `Turns on ${plural(onCount, "skill")} and turns off ${plural(offCount, "other local skill")} for ${esc(targetLabel(plan.profile.agent, profilePlace(plan.profile)))}.`} Backups stay in this cabinet for Undo.</p>
+    <p class="muted">${planSummary} Backups stay in this cabinet for Undo.</p>
     ${plan.blockers.map((b) => `<p class="plan-message blocker">${esc(b)}</p>`).join("")}
     ${plan.warnings.map((w) => `<p class="plan-message warning">${esc(w)}</p>`).join("")}
     ${plan.links.length ? `<h3>New skill links</h3><div class="plan-links">${plan.links.map((l) => `<div><code>${esc(tilde(l.target))}</code><span>↳ ${esc(tilde(l.source))}</span></div>`).join("")}</div>` : ""}
-    <h3>Settings change</h3><p class="muted"><code>${esc(tilde(plan.settings_file))}</code></p><pre>${esc(plan.fragment || "No settings changes.")}</pre>
+    <h3>Settings change</h3><p class="muted"><code>${esc(tilde(plan.settings_file))}</code></p><pre>${esc(plan.fragment || (plan.profile.agent === "antigravity" ? "No skills.json changes." : "No settings changes."))}</pre>
     <details><summary>Notes</summary><ul>${plan.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></details>`;
   if (!$("#plan-dialog").open) $("#plan-dialog").showModal();
 }
@@ -905,7 +918,7 @@ $("#apply-plan").onclick = async () => {
     button.textContent = result.status === "applied" ? "Applied" : "Already matches";
     $("#apply-result").textContent =
       result.status === "applied"
-        ? `Done. ${plan.profile.agent === "codex" ? "Restart Codex" : "Start a new Claude Code session"} to load the change. Undo is on the Installed tab and in History.`
+        ? `Done. ${plan.profile.agent === "codex" ? "Restart Codex" : plan.profile.agent === "antigravity" ? "Run /skills reload or start a new Antigravity session" : "Start a new Claude Code session"} to load the change. Undo is on the Installed tab and in History.`
         : result.message;
     $("#apply-result").hidden = false;
     await load();

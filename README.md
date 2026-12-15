@@ -1,6 +1,6 @@
 # Skill cabinet
 
-Two local tools for people who run Codex and Claude Code with many skills:
+Two local tools for people who run Codex, Claude Code, and Antigravity with many skills:
 
 - **[Cabinet](cabinet/README.md)** catalogs every skill your agents can load,
   saves the set you have on as a profile, and turns skills on and off with a

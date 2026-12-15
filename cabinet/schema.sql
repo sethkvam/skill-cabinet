@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS skills (
 );
 CREATE TABLE IF NOT EXISTS exposures (
   skill_id TEXT NOT NULL REFERENCES skills(id),
-  agent TEXT NOT NULL CHECK (agent IN ('codex','claude')),
+  agent TEXT NOT NULL CHECK (agent IN ('codex','claude','antigravity')),
   scope TEXT NOT NULL,
   path TEXT NOT NULL,
   state TEXT NOT NULL,
@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS relationships (
 CREATE TABLE IF NOT EXISTS profiles (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
-  agent TEXT NOT NULL CHECK (agent IN ('codex','claude')),
+  agent TEXT NOT NULL CHECK (agent IN ('codex','claude','antigravity')),
   scope TEXT NOT NULL CHECK (scope IN ('global','project')),
   project_path TEXT,
   updated_at TEXT NOT NULL,
@@ -132,4 +132,4 @@ CREATE TABLE IF NOT EXISTS upstream_status (
   checked_at TEXT NOT NULL,
   exact INTEGER NOT NULL DEFAULT 0
 );
-PRAGMA user_version = 5;
+PRAGMA user_version = 6;
