@@ -1576,3 +1576,65 @@ test("Antigravity rules, GEMINI.md, @[label](path) includes, triggers, 24 KB cap
   undoActivation(f.db, saved.id!);
   expect(existsSync(manifestPath)).toBe(false);
 });
+
+test("Antigravity rules.json and plugins.json are listed and validated as manifests", () => {
+  const f = fixture(),
+    project = join(f.base, "manifest-proj");
+  mkdirSync(project);
+  saveProfile(f.db, {
+    name: "manifest-proj",
+    agent: "antigravity",
+    scope: "project",
+    project_path: project,
+    skill_ids: [],
+  });
+  scanCatalog(f.db, f.library, f.home);
+
+  const inventory = configInventory(f.db, f.home, f.repo);
+  const pathsFor = (id: string) =>
+    inventory.locations.find((l) => l.id === id)!.files.map((x) => x.path);
+  expect(pathsFor("global")).toEqual(
+    expect.arrayContaining([
+      join(f.home, ".gemini/config/rules.json"),
+      join(f.home, ".gemini/config/plugins.json"),
+    ]),
+  );
+  expect(pathsFor(project)).toEqual(
+    expect.arrayContaining([
+      join(project, ".agents/rules.json"),
+      join(project, ".agents/plugins.json"),
+    ]),
+  );
+
+  const rulesManifest = join(project, ".agents/rules.json");
+  for (const bad of [
+    '{"entries": "not-an-array"}',
+    '{"entries": [{}]}',
+    '{"entries": [{"path": "rules", "exclude": [123]}]}',
+    '{"inherits": [{"path": ""}]}',
+  ])
+    expect(() =>
+      saveConfig(f.db, f.home, f.repo, {
+        path: rulesManifest,
+        content: bad,
+        base_hash: "absent",
+      }),
+    ).toThrow(/invalid JSON/);
+
+  const valid = JSON.stringify(
+    {
+      inherits: [{ path: "~/.gemini/config/rules.json" }],
+      entries: [{ path: "team/rules", exclude: ["draft.md"] }],
+    },
+    null,
+    2,
+  );
+  const run = saveConfig(f.db, f.home, f.repo, {
+    path: rulesManifest,
+    content: valid,
+    base_hash: "absent",
+  });
+  expect(readFileSync(rulesManifest, "utf8")).toBe(valid);
+  undoActivation(f.db, run.id!);
+  expect(existsSync(rulesManifest)).toBe(false);
+});

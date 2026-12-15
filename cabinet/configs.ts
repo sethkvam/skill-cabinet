@@ -254,6 +254,16 @@ export function configInventory(db: Database, home: string, repo: string | null)
       "Registers extra global skill folders, includes, and excludes.",
     ),
     agyEntry(
+      join(home, ".gemini/config/rules.json"),
+      "Antigravity rules manifest",
+      "Registers extra global rule folders, includes, and excludes.",
+    ),
+    agyEntry(
+      join(home, ".gemini/config/plugins.json"),
+      "Antigravity plugins manifest",
+      "Registers extra global plugin folders, includes, and excludes.",
+    ),
+    agyEntry(
       join(home, ".gemini/config/config.json"),
       "Antigravity configuration",
       "Plugin enablement and Antigravity preferences.",
@@ -363,6 +373,16 @@ export function configInventory(db: Database, home: string, repo: string | null)
         "Antigravity project skill manifest",
         "Registers extra project skill folders, includes, and excludes.",
       ),
+      agyEntry(
+        p(".agents/rules.json"),
+        "Antigravity project rules manifest",
+        "Registers extra project rule folders, includes, and excludes.",
+      ),
+      agyEntry(
+        p(".agents/plugins.json"),
+        "Antigravity project plugins manifest",
+        "Registers extra project plugin folders, includes, and excludes.",
+      ),
       entry(p(".claude/settings.json"), "Project settings", [
         on("claude", "Shared project settings."),
       ], repo),
@@ -461,6 +481,30 @@ export function readConfig(db: Database, home: string, repo: string | null, path
   };
 }
 
+const ANTIGRAVITY_MANIFESTS = new Set(["skills.json", "rules.json", "plugins.json"]);
+
+function validateAntigravityManifest(parsed: Row, name: string) {
+  for (const field of ["entries", "inherits"] as const) {
+    if (parsed[field] === undefined) continue;
+    if (!Array.isArray(parsed[field]))
+      throw new Error(`${name}: ${field} must be an array.`);
+    for (const item of parsed[field]) {
+      if (!item || typeof item !== "object" || Array.isArray(item))
+        throw new Error(`${name}: each item in ${field} must be an object.`);
+      if (typeof item.path !== "string" || !item.path.trim())
+        throw new Error(`${name}: each item in ${field} needs a non-empty string path.`);
+      for (const filter of ["include_only", "exclude"] as const) {
+        if (item[filter] === undefined) continue;
+        if (
+          !Array.isArray(item[filter]) ||
+          item[filter].some((v: unknown) => typeof v !== "string")
+        )
+          throw new Error(`${name}: ${filter} must be an array of strings.`);
+      }
+    }
+  }
+}
+
 export function saveConfig(db: Database, home: string, repo: string | null, input: Row) {
   const { file, location } = findFile(db, home, repo, input.path);
   if (typeof input.content !== "string" || Buffer.byteLength(input.content) > MAX_BYTES)
@@ -470,6 +514,11 @@ export function saveConfig(db: Database, home: string, repo: string | null, inpu
       const parsed = JSON.parse(input.content);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
         throw new Error("Settings must contain a JSON object.");
+      if (
+        ANTIGRAVITY_MANIFESTS.has(file.name) &&
+        file.readers.some((r) => r.agent === "antigravity")
+      )
+        validateAntigravityManifest(parsed, file.name);
     } else if (file.format === "toml") Bun.TOML.parse(input.content);
   } catch (error: any) {
     throw new Error(`Not saved: invalid ${file.format.toUpperCase()}. ${error.message}`);
