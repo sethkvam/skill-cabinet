@@ -32,6 +32,7 @@ import {
   currentSetup,
   snapshotProfile,
   resetTargetId,
+  registerAntigravityManifestFolder,
   DEFAULT_GROUPS,
 } from "./catalog";
 import { folderHash, gitTreeHash } from "./versions";
@@ -1770,4 +1771,84 @@ test("Antigravity rules budget sums always-on global and project rules, expands 
   expect(projBudget.tokens).toBeGreaterThan(20_000);
   expect(projBudget.files.filter((x) => x.truncated)).toHaveLength(4);
   expect(projBudget.files.every((x) => x.bytes <= 24_000)).toBe(true);
+});
+
+test("Antigravity skills.json registration helper validates folders, reports overlaps, supports exclude_all, and Undoes cleanly", async () => {
+  const f = fixture(),
+    manifestFile = join(f.home, ".gemini/config/skills.json");
+  const initialSetup = currentSetup(f.db, "antigravity", null) as any;
+  expect(initialSetup.antigravity_manifest.exists).toBe(false);
+  expect(initialSetup.antigravity_manifest.suggested_folder).toBe(f.shared);
+  expect(initialSetup.antigravity_manifest.auto_discovered_count).toBe(2);
+
+  // Rejects auto-discovered folders because exclude cannot disable them.
+  expect(() =>
+    registerAntigravityManifestFolder(
+      f.db,
+      { folder: join(f.home, ".agents/skills") },
+      f.library,
+      f.home,
+    ),
+  ).toThrow(/already auto-discovered/);
+
+  // Registers the tracked shared library with exclude_all, reports overlapping ~/.agents/skills symlinks.
+  const registered = registerAntigravityManifestFolder(
+    f.db,
+    { folder: f.shared, exclude_all: true },
+    f.library,
+    f.home,
+  );
+  expect(registered.status).toBe("applied");
+  expect(registered.skills_found).toBe(4);
+  expect(registered.overlapping_auto_paths).toHaveLength(2);
+  const parsed = JSON.parse(readFileSync(manifestFile, "utf8"));
+  expect(parsed.entries).toEqual([
+    {
+      path: f.shared,
+      exclude: ["diagnosing-bugs", "pr-writing", "progress-check", "useful-tests"],
+    },
+  ]);
+
+  // Rejects duplicate registration of the same folder.
+  expect(() =>
+    registerAntigravityManifestFolder(
+      f.db,
+      { folder: f.shared },
+      f.library,
+      f.home,
+    ),
+  ).toThrow(/already registered/);
+
+  // Undo removes the created skills.json cleanly.
+  undoActivation(f.db, registered.id!);
+  expect(existsSync(manifestFile)).toBe(false);
+
+  // HTTP endpoint enforces same-origin and X-Skill-Catalog header.
+  const handler = createHandler(f.db, f.library, f.home);
+  const resBad = await handler(
+    new Request("http://127.0.0.1:4317/api/antigravity/manifest-folder", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://other.example",
+        "X-Skill-Catalog": "1",
+      },
+      body: JSON.stringify({ folder: f.shared }),
+    }),
+  );
+  expect(resBad.status).toBe(403);
+  const resOk = await handler(
+    new Request("http://127.0.0.1:4317/api/antigravity/manifest-folder", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://127.0.0.1:4317",
+        "X-Skill-Catalog": "1",
+      },
+      body: JSON.stringify({ folder: f.shared }),
+    }),
+  );
+  expect(resOk.status).toBe(200);
+  const body = await resOk.json();
+  expect(body.skills_found).toBe(4);
 });

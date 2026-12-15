@@ -285,8 +285,12 @@ exposed local skills are disabled through settings (for Antigravity, through
 `skills.json` `exclude`/`include_only` entries; auto-discovered Antigravity
 folders have no settings-level disable flag, so previews warn on unselected
 auto-discovered skills and block **Turn all off** when auto-discovered skills
-would remain active). Undo removes only links that the selected apply created,
-restores settings exactly, and removes empty directories it created.
+would remain active). On the **Installed** tab for Antigravity, **Register
+folder in skills.json…** adds a tracked library or other non-auto-discovered
+skill folder to `skills.json` (journaled and undoable, optionally starting
+excluded) and reports any overlapping auto-discovered links without removing
+them. Undo removes only links that the selected apply created, restores settings
+exactly, and removes empty directories it created.
 Provider-managed skills and Claude's `synced` folder stay with the provider.
 Choosing skills for a profile edits the saved profile only; only Apply changes
 the target agent.

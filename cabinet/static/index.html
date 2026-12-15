@@ -356,6 +356,38 @@
       </form>
     </dialog>
 
+    <dialog id="manifest-dialog" aria-labelledby="manifest-dialog-title">
+      <form id="manifest-form">
+        <div class="dialog-header">
+          <h2 id="manifest-dialog-title">Register folder in skills.json</h2>
+          <button type="button" class="close" aria-label="Close">×</button>
+        </div>
+        <p class="muted" id="manifest-dialog-note"></p>
+        <label
+          >Skill folder path<input
+            name="folder"
+            required
+            placeholder="~/dotfiles/agents/.agents/skills"
+        /></label>
+        <label class="check-label"
+          ><input type="checkbox" name="exclude_all" />Start with all skills in
+          this folder excluded (off)</label
+        >
+        <p class="muted">
+          Saves a journaled edit to skills.json so profiles and Turn all off can
+          toggle skills in this folder with exclude. Existing folders and links
+          are never removed; Undo is in History.
+        </p>
+        <p id="manifest-form-error" class="form-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button type="button" class="close">Cancel</button
+          ><button class="primary" type="submit" data-busy-label="Saving…">
+            Register folder
+          </button>
+        </div>
+      </form>
+    </dialog>
+
     <dialog id="plan-dialog" class="wide-dialog" aria-labelledby="plan-title">
       <div class="dialog-header">
         <div>

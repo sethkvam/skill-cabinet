@@ -14,6 +14,7 @@ import {
   activationHistory,
   applyPrepared,
   prepareChanges,
+  prepareEdit,
   undoActivation,
   type PreparedActivation,
 } from "./activation";
@@ -1458,11 +1459,204 @@ export function currentSetup(db: Database, agent: unknown, project: unknown) {
         )
           entry.state = c.enabled ? "on" : "off";
   }
+  let antigravityManifest: Row | undefined;
+  if (agent === "antigravity") {
+    const homeMeta =
+      (db.query("SELECT value FROM meta WHERE key='home'").get() as Row)
+        ?.value ?? homedir();
+    const libMeta =
+      (db.query("SELECT value FROM meta WHERE key='library'").get() as Row)
+        ?.value ?? "";
+    const base = place ?? homeMeta;
+    const file = join(
+      base,
+      place ? ".agents/skills.json" : ".gemini/config/skills.json",
+    );
+    const parsed = existsSync(file) ? readObject(file, ignore) : {};
+    const entries = Array.isArray(parsed.entries)
+      ? parsed.entries
+          .filter((e: Row) => e && typeof e.path === "string")
+          .map((e: Row) => e.path as string)
+      : [];
+    const resolvedEntries = new Set(
+      entries
+        .map((p) => {
+          const full = resolveManifestPath(p, base, homeMeta);
+          try {
+            return existsSync(full) ? realpathSync(full) : full;
+          } catch {
+            return full;
+          }
+        }),
+    );
+    const autoRoots = [
+      join(homeMeta, ".gemini/config/skills"),
+      join(homeMeta, ".gemini/antigravity/skills"),
+      join(homeMeta, ".agents/skills"),
+      ...(place
+        ? [join(place, ".agents/skills"), join(place, ".agent/skills")]
+        : []),
+    ];
+    let autoCount = 0,
+      manifestCount = 0;
+    for (const entry of result.values()) {
+      if (entry.managed) continue;
+      if (
+        entry.paths.some((p: string) =>
+          autoRoots.some((root) => inside(p, root)),
+        )
+      )
+        autoCount++;
+      else manifestCount++;
+    }
+    const candidateLib =
+      !place && libMeta && existsSync(join(libMeta, ".agents/skills"))
+        ? realpathSync(join(libMeta, ".agents/skills"))
+        : null;
+    antigravityManifest = {
+      file,
+      exists: existsSync(file),
+      entries,
+      suggested_folder:
+        candidateLib && !resolvedEntries.has(candidateLib)
+          ? candidateLib
+          : null,
+      auto_discovered_count: autoCount,
+      manifest_count: manifestCount,
+    };
+  }
   return {
     agent,
     project: place,
     target: resetTargetId(agent, place),
     skills: [...result.values()],
+    ...(antigravityManifest ? { antigravity_manifest: antigravityManifest } : {}),
+  };
+}
+
+// Registers a skill folder in Antigravity's skills.json so the cabinet can toggle
+// individual skills on/off via exclude without moving or removing symlinks.
+export function registerAntigravityManifestFolder(
+  db: Database,
+  input: Row,
+  library: string | null = null,
+  home = homedir(),
+) {
+  const realHome = realpathSync(home);
+  const place = projectOf(db, input.project);
+  const base = place ?? realHome;
+  const manifestFile = join(
+    base,
+    place ? ".agents/skills.json" : ".gemini/config/skills.json",
+  );
+  let folder = requiredString(input.folder, "a skill folder");
+  if (folder.startsWith("~/")) folder = join(realHome, folder.slice(2));
+  else if (!isAbsolute(folder) && place) folder = resolve(place, folder);
+  if (
+    !isAbsolute(folder) ||
+    !existsSync(folder) ||
+    !statSync(folder).isDirectory()
+  )
+    throw new Error(`Skill folder must be an existing directory: ${folder}`);
+  const canonicalFolder = realpathSync(folder);
+  const autoRoots = [
+    join(realHome, ".gemini/config/skills"),
+    join(realHome, ".gemini/antigravity/skills"),
+    join(realHome, ".agents/skills"),
+    ...(place
+      ? [join(place, ".agents/skills"), join(place, ".agent/skills")]
+      : []),
+  ];
+  for (const root of autoRoots) {
+    let resolvedRoot = root;
+    try {
+      if (existsSync(root)) resolvedRoot = realpathSync(root);
+    } catch {}
+    if (canonicalFolder === resolvedRoot)
+      throw new Error(
+        `${folder} is already auto-discovered by Antigravity; skills.json exclude cannot disable auto-discovered folders. Point skills.json at a separate library folder instead.`,
+      );
+  }
+  let existing: Row = {};
+  if (existsSync(manifestFile)) {
+    const stat = lstatSync(manifestFile);
+    if (!stat.isFile())
+      throw new Error(`${manifestFile}: must be a regular host-owned file.`);
+    const parsed = JSON.parse(readFileSync(manifestFile, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      throw new Error(`${manifestFile}: must contain a JSON object.`);
+    existing = parsed;
+  }
+  const entries = Array.isArray(existing.entries) ? [...existing.entries] : [];
+  if (existing.entries !== undefined && !Array.isArray(existing.entries))
+    throw new Error(`${manifestFile}: entries must be an array.`);
+  for (const e of entries) {
+    if (!e || typeof e.path !== "string") continue;
+    const resolved = resolveManifestPath(e.path, base, realHome);
+    try {
+      if (existsSync(resolved) && realpathSync(resolved) === canonicalFolder)
+        throw new Error(
+          `${e.path} is already registered in ${manifestFile.replace(realHome, "~")}.`,
+        );
+    } catch (error: any) {
+      if (error.message?.includes("already registered")) throw error;
+    }
+  }
+  const entryPath = place && inside(canonicalFolder, place)
+    ? relative(place, canonicalFolder)
+    : inside(canonicalFolder, realHome)
+      ? "~/" + relative(realHome, canonicalFolder)
+      : canonicalFolder;
+  const folderChildren = readdirSync(canonicalFolder, { withFileTypes: true })
+    .filter((child) => {
+      if (child.name.startsWith(".")) return false;
+      const dir = join(canonicalFolder, child.name);
+      return (
+        (child.isDirectory() ||
+          (child.isSymbolicLink() &&
+            existsSync(dir) &&
+            statSync(dir).isDirectory())) &&
+        existsSync(join(dir, "SKILL.md"))
+      );
+    })
+    .map((child) => child.name)
+    .sort();
+  if (!folderChildren.length)
+    throw new Error(`No skills (*/SKILL.md) were found in ${folder}.`);
+  const nextEntry: Row = { path: entryPath };
+  if (input.exclude_all === true) nextEntry.exclude = folderChildren;
+  const updated = { ...existing, entries: [...entries, nextEntry] };
+  const content = JSON.stringify(updated, null, 2) + "\n";
+  const review = prepareEdit({
+    path: manifestFile,
+    base: realpathSync(base),
+    name: `Register ${entryPath} in ${manifestFile.replace(realHome, "~")}`,
+    agent: "antigravity",
+    scope: place ? "project" : "global",
+    content,
+    mode: 0o600,
+  });
+  const result = applyPrepared(db, review);
+  scanCatalog(db, library, home);
+  // Report auto-discovered links that resolve into this newly registered folder
+  // so the user knows which symlinks still keep those skills on.
+  const overlapping = (
+    db
+      .query("SELECT e.path, s.path AS canonical FROM exposures e JOIN skills s ON s.id=e.skill_id WHERE e.agent='antigravity'")
+      .all() as Row[]
+  )
+    .filter(
+      (r) =>
+        inside(r.canonical, canonicalFolder) &&
+        autoRoots.some((root) => inside(r.path, root)),
+    )
+    .map((r) => r.path as string);
+  return {
+    ...result,
+    manifest_file: manifestFile,
+    entry_path: entryPath,
+    skills_found: folderChildren.length,
+    overlapping_auto_paths: [...new Set(overlapping)].sort(),
   };
 }
 
@@ -2077,6 +2271,10 @@ export function createHandler(
         if (url.pathname === "/api/config")
           return json(
             saveConfig(db, realpathSync(home), repo, input),
+          );
+        if (url.pathname === "/api/antigravity/manifest-folder")
+          return json(
+            registerAntigravityManifestFolder(db, input, library, home),
           );
         if (url.pathname === "/api/group") return json(saveGroup(db, input));
         if (url.pathname === "/api/relationship") {

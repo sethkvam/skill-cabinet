@@ -417,12 +417,35 @@ function renderOverview() {
         .map((p) => `<button data-preview="${esc(p.id)}">${esc(p.name)}</button>`)
         .join("")}</span></div>`,
     );
+  if (agent === "antigravity" && setup.antigravity_manifest) {
+    const m = setup.antigravity_manifest;
+    if (m.auto_discovered_count > 0 || m.suggested_folder) {
+      const detail =
+        m.auto_discovered_count > 0
+          ? `${plural(m.auto_discovered_count, "skill")} come from auto-discovered folders that Antigravity cannot disable via settings. Register a library folder in ${tilde(m.file)} to toggle skills with exclude.`
+          : `Register ${tilde(m.suggested_folder)} in ${tilde(m.file)} to toggle skills on and off without creating symlinks.`;
+      notices.push(
+        `<div class="callout"><span>${esc(detail)}</span><button id="open-manifest-dialog">Register folder in skills.json…</button></div>`,
+      );
+    }
+  }
   if (state.warnings.length)
     notices.push(
       `<div class="callout warn"><span>The last scan reported ${plural(state.warnings.length, "warning")}; details are in the browser console.</span></div>`,
     );
   $("#setup-notice").innerHTML = notices.join("");
   bindRunButtons($("#setup-notice"));
+  if ($("#open-manifest-dialog"))
+    $("#open-manifest-dialog").onclick = () => {
+      const m = setup.antigravity_manifest;
+      const form = $("#manifest-form");
+      clearFormError(form);
+      form.reset();
+      $("#manifest-dialog-note").textContent =
+        `Adds an entries item to ${tilde(m.file)} for ${targetLabel(agent, place)}.`;
+      form.elements.folder.value = m.suggested_folder ? tilde(m.suggested_folder) : "";
+      $("#manifest-dialog").showModal();
+    };
 
   const row = (r) =>
     skillRow(r.s, {
@@ -502,6 +525,23 @@ $("#reset-form").onsubmit = guard(async (event) => {
   }
   $("#reset-dialog").close();
   await previewTarget(setup.target);
+});
+$("#manifest-form").onsubmit = guard(async (event) => {
+  const data = Object.fromEntries(new FormData(event.target));
+  const result = await api("/api/antigravity/manifest-folder", {
+    folder: data.folder,
+    project: place === "global" ? null : place,
+    exclude_all: Boolean(data.exclude_all),
+  });
+  $("#manifest-dialog").close();
+  configs = null;
+  await load();
+  const overlap = result.overlapping_auto_paths?.length
+    ? ` ${plural(result.overlapping_auto_paths.length, "auto-discovered link")} still keep overlapping skills on until moved or removed.`
+    : "";
+  toast(
+    `Registered ${result.entry_path} (${plural(result.skills_found, "skill")}) in ${tilde(result.manifest_file)}.${overlap} Undo is in History.`,
+  );
 });
 
 // ---- Library ----
