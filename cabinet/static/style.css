@@ -688,6 +688,71 @@ header {
 .config-side select {
   width: 100%;
 }
+.rules-budget {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+.rules-budget.near {
+  border-color: var(--warning);
+  background: var(--warning-surface);
+}
+.rules-budget.over {
+  border-color: var(--error);
+  background: var(--error-surface);
+}
+.budget-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: baseline;
+  font-variant-numeric: tabular-nums;
+}
+.budget-bar {
+  width: 100%;
+  height: 6px;
+  border: none;
+  border-radius: 999px;
+  background: var(--line);
+  accent-color: var(--green);
+  overflow: hidden;
+  appearance: none;
+}
+.budget-bar::-webkit-progress-bar {
+  background: var(--line);
+  border-radius: 999px;
+}
+.budget-bar::-webkit-progress-value {
+  background: var(--green);
+  border-radius: 999px;
+}
+.rules-budget.near .budget-bar {
+  accent-color: var(--warning);
+}
+.rules-budget.near .budget-bar::-webkit-progress-value {
+  background: var(--warning);
+}
+.rules-budget.over .budget-bar {
+  accent-color: var(--error);
+}
+.rules-budget.over .budget-bar::-webkit-progress-value {
+  background: var(--error);
+}
+.rules-budget details ul {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.rules-budget details li span {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
 .config-item {
   display: block;
   width: 100%;

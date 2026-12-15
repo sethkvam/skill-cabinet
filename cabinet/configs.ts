@@ -33,6 +33,7 @@ export type ConfigFile = {
 
 const MAX_BYTES = 512 * 1024;
 const ANTIGRAVITY_RULE_CAP = 24_000;
+const ANTIGRAVITY_RULES_BUDGET = 20_000;
 const MAX_IMPORT_HOPS = 4;
 const sha = (data: Buffer | string) =>
   createHash("sha256").update(data).digest("hex");
@@ -117,8 +118,7 @@ function antigravityRuleCapNote(size: number, note: string) {
     : note;
 }
 
-function antigravityModularRuleNote(real: string | null, size: number) {
-  let base = "Modular rule (always on).";
+function antigravityRuleTrigger(real: string | null, size: number) {
   if (real && size <= MAX_BYTES) {
     try {
       const raw = readFileSync(real, "utf8");
@@ -126,24 +126,139 @@ function antigravityModularRuleNote(real: string | null, size: number) {
       if (match) {
         const meta = Bun.YAML.parse(match[1]) as Row;
         const trigger = typeof meta?.trigger === "string" ? meta.trigger : "";
-        if (trigger === "glob") {
-          const globs = Array.isArray(meta.globs)
-            ? meta.globs.join(", ")
-            : typeof meta.globs === "string"
-              ? meta.globs
-              : "";
-          base = globs ? `Modular rule (glob: ${globs}).` : "Modular rule (glob).";
-        } else if (trigger === "model_decision") {
-          base = "Modular rule (model decision).";
-        } else if (trigger === "manual") {
-          base = "Modular rule (manual @-mention).";
-        } else if (trigger === "always_on") {
-          base = "Modular rule (always on).";
-        }
+        const globs = Array.isArray(meta?.globs)
+          ? meta.globs.join(", ")
+          : typeof meta?.globs === "string"
+            ? meta.globs
+            : "";
+        return { trigger: trigger || "always_on", globs };
       }
     } catch {}
   }
+  return { trigger: "always_on", globs: "" };
+}
+
+function antigravityModularRuleNote(real: string | null, size: number) {
+  const { trigger, globs } = antigravityRuleTrigger(real, size);
+  let base = "Modular rule (always on).";
+  if (trigger === "glob")
+    base = globs ? `Modular rule (glob: ${globs}).` : "Modular rule (glob).";
+  else if (trigger === "model_decision")
+    base = "Modular rule (model decision).";
+  else if (trigger === "manual")
+    base = "Modular rule (manual @-mention).";
   return antigravityRuleCapNote(size, base);
+}
+
+// Expands Antigravity `@[label](path)` includes outside code blocks/spans up to 4 hops,
+// capping the expanded rule at 24,000 bytes on line boundaries as Antigravity does.
+function expandAntigravityRule(
+  file: string,
+  home: string,
+  hops = 0,
+  seen = new Set<string>(),
+): { text: string; bytes: number; truncated: boolean } {
+  let real: string;
+  try {
+    real = realpathSync(file);
+    if (seen.has(real) || statSync(real).size > MAX_BYTES)
+      return { text: "", bytes: 0, truncated: false };
+  } catch {
+    return { text: "", bytes: 0, truncated: false };
+  }
+  const nextSeen = new Set(seen).add(real);
+  let content = readFileSync(real, "utf8");
+  if (hops < MAX_IMPORT_HOPS) {
+    const includes = parseAntigravityImports(content, file, home);
+    for (const inc of includes) {
+      if (!existsSync(inc.path) || !statSync(inc.path).isFile()) continue;
+      const expanded = expandAntigravityRule(inc.path, home, hops + 1, nextSeen).text;
+      if (!expanded) continue;
+      content = content.replace(
+        new RegExp(`@\\[[^\\]]*\\]\\(${inc.raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)`),
+        () => expanded,
+      );
+    }
+  }
+  const totalBytes = Buffer.byteLength(content, "utf8");
+  if (hops === 0 && totalBytes > ANTIGRAVITY_RULE_CAP) {
+    const lines = content.split("\n");
+    let kept = "",
+      bytes = 0;
+    for (const line of lines) {
+      const add = (kept ? "\n" : "") + line;
+      const addBytes = Buffer.byteLength(add, "utf8");
+      if (bytes + addBytes > ANTIGRAVITY_RULE_CAP) break;
+      kept += add;
+      bytes += addBytes;
+    }
+    return { text: kept, bytes, truncated: true };
+  }
+  return { text: content, bytes: totalBytes, truncated: false };
+}
+
+function isAlwaysOnAntigravityRule(file: ConfigFile) {
+  if (!file.exists || !file.real || file.format !== "markdown") return false;
+  if (!file.readers.some((r) => r.agent === "antigravity" && r.status === "read"))
+    return false;
+  if (file.role.includes("rule"))
+    return antigravityRuleTrigger(file.real, file.size).trigger === "always_on";
+  return true;
+}
+
+export type AntigravityRulesBudget = {
+  tokens: number;
+  budget: number;
+  percent: number;
+  status: "ok" | "near" | "over";
+  files: {
+    path: string;
+    scope: "global" | "project";
+    bytes: number;
+    truncated: boolean;
+    tokens: number;
+  }[];
+};
+
+function computeAntigravityBudget(
+  globalFiles: ConfigFile[],
+  projectFiles: ConfigFile[] | null,
+  home: string,
+): AntigravityRulesBudget {
+  const seen = new Set<string>();
+  const counted: AntigravityRulesBudget["files"] = [];
+  const collect = (files: ConfigFile[], scope: "global" | "project") => {
+    for (const f of files) {
+      if (!isAlwaysOnAntigravityRule(f) || !f.real || seen.has(f.real)) continue;
+      seen.add(f.real);
+      const expanded = expandAntigravityRule(f.path, home);
+      const tokens = Math.ceil(expanded.text.length / 4);
+      counted.push({
+        path: f.path,
+        scope,
+        bytes: expanded.bytes,
+        truncated: expanded.truncated,
+        tokens,
+      });
+    }
+  };
+  if (projectFiles) collect(projectFiles, "project");
+  collect(globalFiles, "global");
+  const tokens = counted.reduce((sum, item) => sum + item.tokens, 0);
+  const percent = Math.round((tokens / ANTIGRAVITY_RULES_BUDGET) * 100);
+  const status =
+    tokens > ANTIGRAVITY_RULES_BUDGET
+      ? "over"
+      : percent >= 80
+        ? "near"
+        : "ok";
+  return {
+    tokens,
+    budget: ANTIGRAVITY_RULES_BUDGET,
+    percent,
+    status,
+    files: counted,
+  };
 }
 
 const SECRET_KEY = /(?:token|secret|key|password|passwd|auth|credential|cookie|bearer)/i;
@@ -533,7 +648,15 @@ export function configInventory(db: Database, home: string, repo: string | null)
     expandFor("claude", parseImports);
     expandFor("antigravity", parseAntigravityImports);
   }
-  return { claude_instruction_mode: mode, locations };
+  const globalBudget = computeAntigravityBudget(global, null, home);
+  const withBudgets = locations.map((location) => ({
+    ...location,
+    antigravity_rules_budget:
+      location.id === "global"
+        ? globalBudget
+        : computeAntigravityBudget(global, location.files, home),
+  }));
+  return { claude_instruction_mode: mode, locations: withBudgets };
 }
 
 function findFile(db: Database, home: string, repo: string | null, path: unknown) {

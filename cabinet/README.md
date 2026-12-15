@@ -252,10 +252,12 @@ Claude's `AGENTS.md` rule follows the **Project instructions** setting
 `@path` imports in files Claude reads and `@[label](path)` includes in files
 Antigravity reads are listed and followed up to four hops, skipping code spans
 and fenced blocks, so a shared `~/.agents/AGENTS.md` imported by
-`~/.claude/CLAUDE.md` appears as imported. Modular Antigravity rules show their
-frontmatter trigger (`always_on`, `glob`, `model_decision`, `manual`), and
-Antigravity rule files over 24 KB note the per-file truncation cap. Only the
-project root is checked; nested and parent-directory instruction files are not
+`~/.claude/CLAUDE.md` appears as imported. Modular Antigravity rules show their frontmatter trigger (`always_on`, `glob`,
+`model_decision`, `manual`), Antigravity rule files over 24 KB note the
+per-file truncation cap, and the **Instructions & config** sidebar shows an
+estimated (`≈`, characters ÷ 4) aggregate total against Antigravity's
+20,000-token always-on rules budget (combining global and project always-on
+rules, deduplicated by resolved path). Only the project root is checked; nested and parent-directory instruction files are not
 listed. See [Codex AGENTS.md](https://developers.openai.com/codex/guides/agents-md),
 [Claude Code memory](https://code.claude.com/docs/en/memory), and
 [Antigravity rules](https://antigravity.google/docs/rules).

@@ -1723,3 +1723,51 @@ test("Antigravity hooks.json validates lifecycle schema and mcp_config.json stay
   expect(brokenDoc.content).not.toContain("sk-verysecretkey123456789");
   expect(brokenDoc.content).toContain("Unparseable JSON");
 });
+
+test("Antigravity rules budget sums always-on global and project rules, expands includes, caps at 24 KB, and excludes conditional rules", () => {
+  const f = fixture(),
+    project = join(f.base, "budget-proj");
+  f.write(join(f.home, ".gemini/included.md"), "A".repeat(4_000) + "\n");
+  f.write(
+    join(f.home, ".gemini/GEMINI.md"),
+    "@[Included](~/.gemini/included.md)\n" + "B".repeat(4_000) + "\n",
+  );
+  // Conditional rules should not consume the always-on rules budget.
+  f.write(
+    join(f.home, ".gemini/config/rules/conditional.md"),
+    "---\ntrigger: glob\nglobs: '*.ts'\n---\n" + "C".repeat(20_000) + "\n",
+  );
+  // Over-24KB rule is capped on line boundaries; multiple large rules cross 20,000 tokens.
+  const bigLines = Array.from({ length: 300 }, () => "D".repeat(100)).join("\n");
+  f.write(join(project, "GEMINI.md"), bigLines);
+  f.write(join(project, "AGENTS.md"), bigLines);
+  f.write(join(project, ".agents/GEMINI.md"), bigLines);
+  f.write(join(project, ".agents/AGENTS.md"), bigLines);
+  saveProfile(f.db, {
+    name: "budget-proj",
+    agent: "antigravity",
+    scope: "project",
+    project_path: project,
+    skill_ids: [],
+  });
+  scanCatalog(f.db, f.library, f.home);
+
+  const inventory = configInventory(f.db, f.home, f.repo);
+  const globalBudget = inventory.locations.find((l) => l.id === "global")!
+    .antigravity_rules_budget;
+  // ~8,000 chars -> ~2,000 tokens (status: ok), conditional rule excluded.
+  expect(globalBudget.status).toBe("ok");
+  expect(globalBudget.files.map((x) => x.path)).toEqual([
+    join(f.home, ".gemini/GEMINI.md"),
+  ]);
+  expect(globalBudget.tokens).toBeGreaterThanOrEqual(2_000);
+  expect(globalBudget.tokens).toBeLessThan(2_500);
+
+  const projBudget = inventory.locations.find((l) => l.id === project)!
+    .antigravity_rules_budget;
+  // 4 capped 24 KB project rules (~6,000 tokens each) + ~2,000 global > 20,000 budget.
+  expect(projBudget.status).toBe("over");
+  expect(projBudget.tokens).toBeGreaterThan(20_000);
+  expect(projBudget.files.filter((x) => x.truncated)).toHaveLength(4);
+  expect(projBudget.files.every((x) => x.bytes <= 24_000)).toBe(true);
+});

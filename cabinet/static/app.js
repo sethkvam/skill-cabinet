@@ -960,6 +960,30 @@ async function loadConfigs(force = false) {
     })
     .join("");
   const location = configs.locations.find((l) => l.id === configPlace);
+  const budget = location.antigravity_rules_budget;
+  const budgetEl = $("#config-budget");
+  if (budget?.files?.length) {
+    const note =
+      budget.status === "over"
+        ? "Over Antigravity's 20,000-token rules budget; over-budget rules demote to path pointers."
+        : budget.status === "near"
+          ? "Approaching Antigravity's 20,000-token always-on rules budget."
+          : "Estimated always-on Antigravity rules (chars ÷ 4, after 24 KB per-file cap).";
+    budgetEl.className = `rules-budget ${budget.status}`;
+    budgetEl.hidden = false;
+    budgetEl.innerHTML = `<div class="budget-head"><strong>Antigravity rules budget</strong><span>≈${budget.tokens.toLocaleString()} / ${budget.budget.toLocaleString()} (${budget.percent}%)</span></div>
+      <progress class="budget-bar" value="${Math.min(budget.tokens, budget.budget)}" max="${budget.budget}"></progress>
+      <small class="muted">${esc(note)}</small>
+      <details><summary>${plural(budget.files.length, "always-on rule")}</summary><ul>${budget.files
+        .map(
+          (r) =>
+            `<li><code>${esc(tilde(r.path))}</code> <span>≈${r.tokens.toLocaleString()}${r.truncated ? " · 24 KB cap" : ""}${location.id !== "global" && r.scope === "global" ? " · global" : ""}</span></li>`,
+        )
+        .join("")}</ul></details>`;
+  } else {
+    budgetEl.hidden = true;
+    budgetEl.innerHTML = "";
+  }
   const item = (f) =>
     `<button class="config-item${f.exists ? "" : " missing"}" data-config="${esc(f.path)}" ${configDoc?.path === f.path ? 'aria-current="true"' : ""}><strong>${esc(f.name)}</strong><small>${esc(f.role)} · ${esc(tilde(f.path))}</small>${f.readonly ? '<span class="reader">read-only</span>' : ""}${f.readers.map((r) => `<span class="reader ${r.status}" title="${esc(r.note)}">${esc(AGENTS[r.agent])} · ${r.status === "read" ? "reads" : r.status === "imported" ? "imports" : "ignores"}</span>`).join("")}</button>`;
   const existing = location.files.filter((f) => f.exists),
