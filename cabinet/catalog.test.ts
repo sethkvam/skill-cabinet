@@ -1638,3 +1638,88 @@ test("Antigravity rules.json and plugins.json are listed and validated as manife
   undoActivation(f.db, run.id!);
   expect(existsSync(rulesManifest)).toBe(false);
 });
+
+test("Antigravity hooks.json validates lifecycle schema and mcp_config.json stays read-only with redacted secrets", () => {
+  const f = fixture(),
+    hooksPath = join(f.home, ".gemini/config/hooks.json"),
+    mcpPath = join(f.home, ".gemini/config/mcp_config.json");
+  f.write(
+    hooksPath,
+    JSON.stringify({
+      lint: { PostToolUse: [{ matcher: "run_command", hooks: [{ command: "./lint.sh" }] }] },
+      paused: { enabled: false, Stop: [{ command: "./check.sh" }] },
+    }),
+  );
+  f.write(
+    mcpPath,
+    JSON.stringify({
+      mcpServers: {
+        sqlite: {
+          command: "sqlite-mcp",
+          args: ["--db", "local.sqlite"],
+          env: { API_TOKEN: "super-secret-value" },
+        },
+        remote: {
+          url: "https://mcp.example.com/mcp",
+          headers: { Authorization: "Bearer super-secret-token-123456" },
+        },
+      },
+    }),
+  );
+
+  const inventory = configInventory(f.db, f.home, f.repo);
+  const globalFiles = inventory.locations.find((l) => l.id === "global")!.files;
+  const hooksFile = globalFiles.find((x) => x.path === hooksPath)!;
+  const mcpFile = globalFiles.find((x) => x.path === mcpPath)!;
+  expect(hooksFile.readers[0].note).toContain("1 enabled, 1 disabled");
+  expect(mcpFile.readonly).toBe(true);
+  expect(mcpFile.readers[0].note).toContain("2 configured");
+
+  // hooks.json validates hook spec shapes and saves with Undo.
+  const hooksDoc = readConfig(f.db, f.home, f.repo, hooksPath);
+  expect(() =>
+    saveConfig(f.db, f.home, f.repo, {
+      path: hooksPath,
+      content: JSON.stringify({ broken: { enabled: "yes" } }),
+      base_hash: hooksDoc.hash,
+    }),
+  ).toThrow(/enabled.*boolean/);
+  expect(() =>
+    saveConfig(f.db, f.home, f.repo, {
+      path: hooksPath,
+      content: JSON.stringify({ broken: { PreToolUse: {} } }),
+      base_hash: hooksDoc.hash,
+    }),
+  ).toThrow(/PreToolUse.*array/);
+  const updatedHooks = JSON.stringify({ lint: { enabled: true, Stop: [] } }, null, 2);
+  const run = saveConfig(f.db, f.home, f.repo, {
+    path: hooksPath,
+    content: updatedHooks,
+    base_hash: hooksDoc.hash,
+  });
+  expect(readFileSync(hooksPath, "utf8")).toBe(updatedHooks);
+  undoActivation(f.db, run.id!);
+  expect(readFileSync(hooksPath, "utf8")).toBe(hooksDoc.content);
+
+  // mcp_config.json redacts env/headers/tokens on read and refuses writes.
+  const mcpDoc = readConfig(f.db, f.home, f.repo, mcpPath);
+  expect(mcpDoc.content).not.toContain("super-secret-value");
+  expect(mcpDoc.content).not.toContain("super-secret-token-123456");
+  const parsedMcp = JSON.parse(mcpDoc.content);
+  expect(parsedMcp.mcpServers.sqlite.command).toBe("sqlite-mcp");
+  expect(parsedMcp.mcpServers.sqlite.env.API_TOKEN).toBe("[redacted]");
+  expect(parsedMcp.mcpServers.remote.headers.Authorization).toBe("[redacted]");
+  expect(() =>
+    saveConfig(f.db, f.home, f.repo, {
+      path: mcpPath,
+      content: "{}",
+      base_hash: mcpDoc.hash,
+    }),
+  ).toThrow(/read-only/);
+
+  // Unparseable mcp_config.json never leaks raw bytes.
+  f.write(mcpPath, "{ broken: Bearer sk-verysecretkey123456789 }");
+  const brokenDoc = readConfig(f.db, f.home, f.repo, mcpPath);
+  expect(brokenDoc.content).not.toContain("sk-verysecretkey123456789");
+  expect(brokenDoc.content).toContain("Unparseable JSON");
+});

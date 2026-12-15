@@ -19,6 +19,7 @@ export type ConfigFile = {
   name: string;
   role: string;
   format: "markdown" | "json" | "toml";
+  readonly?: boolean;
   exists: boolean;
   empty: boolean;
   real: string | null;
@@ -145,6 +146,57 @@ function antigravityModularRuleNote(real: string | null, size: number) {
   return antigravityRuleCapNote(size, base);
 }
 
+const SECRET_KEY = /(?:token|secret|key|password|passwd|auth|credential|cookie|bearer)/i;
+const SECRET_VALUE = /(?:Bearer\s+\S+|(?:sk|pk|ghp|gho|ghu|ghs|ghr|github_pat|AIza|xox[baprs])[-_A-Za-z0-9]{8,})/g;
+
+function redactValue(value: unknown, redactAllStrings = false): unknown {
+  if (typeof value === "string")
+    return redactAllStrings ? "[redacted]" : value.replace(SECRET_VALUE, "[redacted]");
+  if (Array.isArray(value))
+    return value.map((item) => redactValue(item, redactAllStrings));
+  if (value && typeof value === "object") {
+    const out: Row = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (k === "env" || k === "headers") out[k] = redactValue(v, true);
+      else if (SECRET_KEY.test(k))
+        out[k] = typeof v === "string" || typeof v === "number" ? "[redacted]" : redactValue(v, true);
+      else out[k] = redactValue(v, redactAllStrings);
+    }
+    return out;
+  }
+  return value;
+}
+
+function antigravityHooksNote(real: string | null) {
+  if (!real) return "Lifecycle hooks (SessionStart, PreToolUse, PostToolUse, PreInvocation, PostInvocation, Stop).";
+  try {
+    const parsed = JSON.parse(readFileSync(real, "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      let enabled = 0,
+        disabled = 0;
+      for (const spec of Object.values(parsed) as Row[]) {
+        if (spec && typeof spec === "object" && spec.enabled === false) disabled++;
+        else enabled++;
+      }
+      return `Lifecycle hooks (${enabled} enabled${disabled ? `, ${disabled} disabled` : ""}).`;
+    }
+  } catch {}
+  return "Lifecycle hooks (invalid JSON).";
+}
+
+function antigravityMcpNote(real: string | null) {
+  if (!real) return "MCP server definitions (read-only in cabinet with env, headers, and secrets redacted).";
+  try {
+    const parsed = JSON.parse(readFileSync(real, "utf8"));
+    const servers = parsed?.mcpServers;
+    if (servers && typeof servers === "object" && !Array.isArray(servers)) {
+      const count = Object.keys(servers).length;
+      return `MCP servers (${count} configured; read-only with env, headers, and secrets redacted).`;
+    }
+  } catch {}
+  return "MCP server definitions (read-only; env, headers, and secrets redacted).";
+}
+
 function claudeInstructionMode(home: string) {
   try {
     const settings = JSON.parse(
@@ -263,6 +315,17 @@ export function configInventory(db: Database, home: string, repo: string | null)
       "Antigravity plugins manifest",
       "Registers extra global plugin folders, includes, and excludes.",
     ),
+    (() => {
+      const item = entry(join(home, ".gemini/config/hooks.json"), "Antigravity lifecycle hooks", [], repo);
+      item.readers.push(on("antigravity", antigravityHooksNote(item.real)));
+      return item;
+    })(),
+    (() => {
+      const item = entry(join(home, ".gemini/config/mcp_config.json"), "Antigravity MCP servers", [], repo);
+      item.readonly = true;
+      item.readers.push(on("antigravity", antigravityMcpNote(item.real)));
+      return item;
+    })(),
     agyEntry(
       join(home, ".gemini/config/config.json"),
       "Antigravity configuration",
@@ -383,6 +446,17 @@ export function configInventory(db: Database, home: string, repo: string | null)
         "Antigravity project plugins manifest",
         "Registers extra project plugin folders, includes, and excludes.",
       ),
+      (() => {
+        const item = entry(p(".agents/hooks.json"), "Antigravity project lifecycle hooks", [], repo);
+        item.readers.push(on("antigravity", antigravityHooksNote(item.real)));
+        return item;
+      })(),
+      (() => {
+        const item = entry(p(".agents/mcp_config.json"), "Antigravity project MCP servers", [], repo);
+        item.readonly = true;
+        item.readers.push(on("antigravity", antigravityMcpNote(item.real)));
+        return item;
+      })(),
       entry(p(".claude/settings.json"), "Project settings", [
         on("claude", "Shared project settings."),
       ], repo),
@@ -474,14 +548,42 @@ export function readConfig(db: Database, home: string, repo: string | null, path
   const { file } = findFile(db, home, repo, path);
   if (file.size > MAX_BYTES) throw new Error("This file is too large to edit here.");
   const content = file.real ? readFileSync(file.real) : null;
+  let text = content?.toString("utf8") ?? "";
+  if (file.readonly && content) {
+    try {
+      text = JSON.stringify(redactValue(JSON.parse(text)), null, 2) + "\n";
+    } catch {
+      text = "// Unparseable JSON; raw contents hidden to avoid exposing credentials.\n";
+    }
+  }
   return {
     ...file,
-    content: content?.toString("utf8") ?? "",
+    content: text,
     hash: content ? sha(content) : "absent",
   };
 }
 
 const ANTIGRAVITY_MANIFESTS = new Set(["skills.json", "rules.json", "plugins.json"]);
+const HOOK_EVENTS = new Set([
+  "SessionStart",
+  "PreToolUse",
+  "PostToolUse",
+  "PreInvocation",
+  "PostInvocation",
+  "Stop",
+]);
+
+function validateAntigravityHooks(parsed: Row) {
+  for (const [hookName, spec] of Object.entries(parsed)) {
+    if (!spec || typeof spec !== "object" || Array.isArray(spec))
+      throw new Error(`hooks.json: hook "${hookName}" must be an object.`);
+    if (spec.enabled !== undefined && typeof spec.enabled !== "boolean")
+      throw new Error(`hooks.json: "${hookName}.enabled" must be a boolean.`);
+    for (const event of HOOK_EVENTS)
+      if (spec[event] !== undefined && !Array.isArray(spec[event]))
+        throw new Error(`hooks.json: "${hookName}.${event}" must be an array.`);
+  }
+}
 
 function validateAntigravityManifest(parsed: Row, name: string) {
   for (const field of ["entries", "inherits"] as const) {
@@ -507,6 +609,10 @@ function validateAntigravityManifest(parsed: Row, name: string) {
 
 export function saveConfig(db: Database, home: string, repo: string | null, input: Row) {
   const { file, location } = findFile(db, home, repo, input.path);
+  if (file.readonly)
+    throw new Error(
+      "This file is read-only in Skill cabinet to protect credentials and secrets.",
+    );
   if (typeof input.content !== "string" || Buffer.byteLength(input.content) > MAX_BYTES)
     throw new Error("Provide file content under 512 KiB.");
   try {
@@ -514,11 +620,11 @@ export function saveConfig(db: Database, home: string, repo: string | null, inpu
       const parsed = JSON.parse(input.content);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
         throw new Error("Settings must contain a JSON object.");
-      if (
-        ANTIGRAVITY_MANIFESTS.has(file.name) &&
-        file.readers.some((r) => r.agent === "antigravity")
-      )
+      const isAgy = file.readers.some((r) => r.agent === "antigravity");
+      if (isAgy && ANTIGRAVITY_MANIFESTS.has(file.name))
         validateAntigravityManifest(parsed, file.name);
+      if (isAgy && file.name === "hooks.json")
+        validateAntigravityHooks(parsed);
     } else if (file.format === "toml") Bun.TOML.parse(input.content);
   } catch (error: any) {
     throw new Error(`Not saved: invalid ${file.format.toUpperCase()}. ${error.message}`);

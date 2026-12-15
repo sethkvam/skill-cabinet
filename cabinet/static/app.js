@@ -961,7 +961,7 @@ async function loadConfigs(force = false) {
     .join("");
   const location = configs.locations.find((l) => l.id === configPlace);
   const item = (f) =>
-    `<button class="config-item${f.exists ? "" : " missing"}" data-config="${esc(f.path)}" ${configDoc?.path === f.path ? 'aria-current="true"' : ""}><strong>${esc(f.name)}</strong><small>${esc(f.role)} · ${esc(tilde(f.path))}</small>${f.readers.map((r) => `<span class="reader ${r.status}" title="${esc(r.note)}">${esc(AGENTS[r.agent])} · ${r.status === "read" ? "reads" : r.status === "imported" ? "imports" : "ignores"}</span>`).join("")}</button>`;
+    `<button class="config-item${f.exists ? "" : " missing"}" data-config="${esc(f.path)}" ${configDoc?.path === f.path ? 'aria-current="true"' : ""}><strong>${esc(f.name)}</strong><small>${esc(f.role)} · ${esc(tilde(f.path))}</small>${f.readonly ? '<span class="reader">read-only</span>' : ""}${f.readers.map((r) => `<span class="reader ${r.status}" title="${esc(r.note)}">${esc(AGENTS[r.agent])} · ${r.status === "read" ? "reads" : r.status === "imported" ? "imports" : "ignores"}</span>`).join("")}</button>`;
   const existing = location.files.filter((f) => f.exists),
     missing = location.files.filter((f) => !f.exists);
   $("#config-list").innerHTML =
@@ -976,7 +976,8 @@ $("#config-place").onchange = guard(async (event) => {
   configPlace = event.target.value;
   await loadConfigs();
 });
-const configDirty = () => configDoc && $("#config-text") && $("#config-text").value !== configDoc.content;
+const configDirty = () =>
+  configDoc && !configDoc.readonly && $("#config-text") && $("#config-text").value !== configDoc.content;
 async function openConfig(path, force = false) {
   if (!force && configDirty() && !confirm("Discard unsaved edits to this file?")) return;
   configDoc = await api("/api/config?path=" + encodeURIComponent(path));
@@ -986,14 +987,15 @@ async function openConfig(path, force = false) {
     <div class="section-label">${esc(f.role)}</div>
     <h3>${esc(tilde(f.path))}</h3>
     <ul>${f.readers.map((r) => `<li><span class="reader ${r.status}">${esc(AGENTS[r.agent])} · ${r.status === "read" ? "reads" : r.status === "imported" ? "imports" : "ignores"}</span> ${esc(r.note)}</li>`).join("")}
+      ${f.readonly ? "<li>Read-only in Skill cabinet: env variables, headers, and token-like values are redacted before leaving the server. Edit this file directly in your editor.</li>" : ""}
       ${f.tracked ? `<li>Saved in the library repository at <code>${esc(f.tracked)}</code>${f.link ? " (through a link)" : ""}. Commit to keep the change.</li>` : f.link ? `<li>A link to <code>${esc(tilde(f.real))}</code>; saving writes there.</li>` : ""}
-      ${f.exists ? `<li>${(f.size / 1024).toFixed(1)} KiB · modified ${esc(date(f.modified))}</li>` : "<li>This file does not exist yet. Saving creates it.</li>"}
+      ${f.exists ? `<li>${(f.size / 1024).toFixed(1)} KiB · modified ${esc(date(f.modified))}</li>` : f.readonly ? "<li>This file does not exist yet.</li>" : "<li>This file does not exist yet. Saving creates it.</li>"}
       ${f.imports.map((i) => `<li>Imports <code>@${esc(i.raw)}</code> ${i.exists ? (known.has(i.path) ? `<button class="link-button" data-config="${esc(i.path)}">open</button>` : "") : '<span class="muted">· file not found</span>'}</li>`).join("")}
     </ul>
     <label class="sr-only" for="config-text">Contents of ${esc(f.name)}</label>
-    <textarea id="config-text" spellcheck="false">${esc(f.content)}</textarea>
+    <textarea id="config-text" spellcheck="false" ${f.readonly ? "readonly" : ""}>${esc(f.content)}</textarea>
     <p id="config-error" class="form-error" role="alert" hidden></p>
-    <div class="toolbar"><button id="config-save" class="primary" disabled>${f.exists ? "Save" : "Create file"}</button><button id="config-revert" disabled>Revert</button><span class="muted">${f.format === "markdown" ? "Markdown" : f.format.toUpperCase() + " is checked before saving"} · ⌘S saves</span></div>`;
+    ${f.readonly ? '<div class="toolbar"><span class="muted">Read-only · secrets redacted</span></div>' : `<div class="toolbar"><button id="config-save" class="primary" disabled>${f.exists ? "Save" : "Create file"}</button><button id="config-revert" disabled>Revert</button><span class="muted">${f.format === "markdown" ? "Markdown" : f.format.toUpperCase() + " is checked before saving"} · ⌘S saves</span></div>`}`;
   for (const b of $("#config-editor").querySelectorAll("[data-config]"))
     b.onclick = guard(async () => {
       const target = configs.locations.find((l) => l.files.some((x) => x.path === b.dataset.config));
@@ -1001,35 +1003,37 @@ async function openConfig(path, force = false) {
       await openConfig(b.dataset.config);
       await loadConfigs();
     });
-  const text = $("#config-text");
-  text.oninput = () => {
-    $("#config-save").disabled = $("#config-revert").disabled = !configDirty() && f.exists;
-    $("#config-error").hidden = true;
-  };
-  text.onkeydown = (event) => {
-    if ((event.metaKey || event.ctrlKey) && event.key === "s") {
-      event.preventDefault();
-      $("#config-save").click();
-    }
-  };
-  $("#config-save").disabled = f.exists;
-  $("#config-revert").onclick = () => {
-    text.value = f.content;
-    text.oninput();
-  };
-  $("#config-save").onclick = guard(async () => {
-    try {
-      await api("/api/config", { path: f.path, content: text.value, base_hash: f.hash });
-    } catch (error) {
-      $("#config-error").textContent = error.message;
-      $("#config-error").hidden = false;
-      return;
-    }
-    await fetchCatalog();
-    await loadConfigs(true);
-    await openConfig(f.path, true);
-    toast(`Saved ${f.name}. Undo is in History. Start a new agent session to load it.`);
-  });
+  if (!f.readonly) {
+    const text = $("#config-text");
+    text.oninput = () => {
+      $("#config-save").disabled = $("#config-revert").disabled = !configDirty() && f.exists;
+      $("#config-error").hidden = true;
+    };
+    text.onkeydown = (event) => {
+      if ((event.metaKey || event.ctrlKey) && event.key === "s") {
+        event.preventDefault();
+        $("#config-save").click();
+      }
+    };
+    $("#config-save").disabled = f.exists;
+    $("#config-revert").onclick = () => {
+      text.value = f.content;
+      text.oninput();
+    };
+    $("#config-save").onclick = guard(async () => {
+      try {
+        await api("/api/config", { path: f.path, content: text.value, base_hash: f.hash });
+      } catch (error) {
+        $("#config-error").textContent = error.message;
+        $("#config-error").hidden = false;
+        return;
+      }
+      await fetchCatalog();
+      await loadConfigs(true);
+      await openConfig(f.path, true);
+      toast(`Saved ${f.name}. Undo is in History. Start a new agent session to load it.`);
+    });
+  }
   await loadConfigs();
 }
 
