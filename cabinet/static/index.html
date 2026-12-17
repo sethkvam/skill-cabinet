@@ -19,7 +19,7 @@
         <span class="brand-icon" aria-hidden="true">✳</span>
         <div>
           <h1>Skill cabinet</h1>
-          <p>Skills and instructions for Claude Code and Codex</p>
+          <p>Skills and instructions for Claude Code, Codex, and Antigravity</p>
         </div>
       </div>
       <nav class="tabs" aria-label="Sections">
@@ -55,7 +55,8 @@
         <div class="target-bar">
           <div class="segmented" role="group" aria-label="Agent">
             <button data-agent="claude" aria-pressed="true">Claude Code</button
-            ><button data-agent="codex" aria-pressed="false">Codex</button>
+            ><button data-agent="codex" aria-pressed="false">Codex</button
+            ><button data-agent="antigravity" aria-pressed="false">Antigravity</button>
           </div>
           <label class="check-inline"
             >Where
@@ -117,6 +118,7 @@
             <option value="all">Everything, including cached plugins</option>
             <option value="claude">Installed for Claude Code</option>
             <option value="codex">Installed for Codex</option>
+            <option value="antigravity">Installed for Antigravity</option>
             <option value="none">Not installed</option>
             <option value="local">Selectable (local)</option>
             <option value="provider">Provider-managed</option>
@@ -162,9 +164,9 @@
           <div>
             <h2 id="configs-title">Instructions &amp; config</h2>
             <p>
-              The AGENTS.md, CLAUDE.md, and settings files Claude Code and Codex
-              read, and which agent reads each. Saving keeps a backup, so you
-              can undo it from History.
+              The AGENTS.md, CLAUDE.md, GEMINI.md, rules, and settings files
+              Claude Code, Codex, and Antigravity read, and which agent reads
+              each. Saving keeps a backup, so you can undo it from History.
             </p>
           </div>
           <span id="instruction-mode" class="muted"></span>
@@ -172,6 +174,7 @@
         <div class="config-layout">
           <div class="config-side">
             <select id="config-place" aria-label="Global or project"></select>
+            <div id="config-budget" hidden></div>
             <div id="config-list"></div>
           </div>
           <div id="config-editor" class="config-editor">
@@ -267,6 +270,7 @@
             >Agent<select name="agent">
               <option value="claude">Claude Code</option>
               <option value="codex">Codex</option>
+              <option value="antigravity">Antigravity</option>
             </select></label
           ><label
             >Where<select name="place"></select
@@ -337,9 +341,9 @@
           ></textarea>
         </label>
         <p class="muted">
-          The search looks up to four folders deep for .claude/skills and
-          .agents/skills. It skips hidden and dependency folders and reads
-          nothing else.
+          The search looks up to four folders deep for .claude/skills,
+          .agents/skills, .agent/skills, and .agents/skills.json. It skips
+          hidden and dependency folders and reads nothing else.
         </p>
         <h3>Projects with skills</h3>
         <ul id="locations-found" class="locations-found"></ul>
@@ -347,6 +351,38 @@
         <div class="dialog-actions">
           <button class="primary" type="submit" data-busy-label="Scanning…">
             Save and rescan
+          </button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="manifest-dialog" aria-labelledby="manifest-dialog-title">
+      <form id="manifest-form">
+        <div class="dialog-header">
+          <h2 id="manifest-dialog-title">Register folder in skills.json</h2>
+          <button type="button" class="close" aria-label="Close">×</button>
+        </div>
+        <p class="muted" id="manifest-dialog-note"></p>
+        <label
+          >Skill folder path<input
+            name="folder"
+            required
+            placeholder="~/dotfiles/agents/.agents/skills"
+        /></label>
+        <label class="check-label"
+          ><input type="checkbox" name="exclude_all" />Start with all skills in
+          this folder excluded (off)</label
+        >
+        <p class="muted">
+          Saves a journaled edit to skills.json so profiles and Turn all off can
+          toggle skills in this folder with exclude. Existing folders and links
+          are never removed; Undo is in History.
+        </p>
+        <p id="manifest-form-error" class="form-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button type="button" class="close">Cancel</button
+          ><button class="primary" type="submit" data-busy-label="Saving…">
+            Register folder
           </button>
         </div>
       </form>

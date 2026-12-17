@@ -32,6 +32,7 @@ import {
   currentSetup,
   snapshotProfile,
   resetTargetId,
+  registerAntigravityManifestFolder,
   DEFAULT_GROUPS,
 } from "./catalog";
 import { folderHash, gitTreeHash } from "./versions";
@@ -302,6 +303,7 @@ test("inventory separates agents and locations, records plugin installs, and cla
   expect(copy.customization_basis).toContain("Identical");
   expect(installs(copy)).toEqual([`claude:${site}:on`]);
   expect(installs(find("app-skill"))).toEqual([
+    `antigravity:${app}:on`,
     `claude:${app}:on`,
     `codex:${app}:on`,
   ]);
@@ -899,17 +901,30 @@ test("schema migration retains saved profiles and groups and protects private ba
     before = catalogState(f.db),
     path = join(f.base, "data/catalog.sqlite3");
   f.db.run(
-    "DROP TABLE activation_runs; DROP TABLE upstream_status; ALTER TABLE skills DROP COLUMN customization; ALTER TABLE skills DROP COLUMN upstream_key; ALTER TABLE skills DROP COLUMN folder_hash; ALTER TABLE skills DROP COLUMN superseded_by; PRAGMA user_version=1;",
+    "PRAGMA foreign_keys=OFF; DROP TABLE activation_runs; DROP TABLE upstream_status; ALTER TABLE skills DROP COLUMN customization; ALTER TABLE skills DROP COLUMN upstream_key; ALTER TABLE skills DROP COLUMN folder_hash; ALTER TABLE skills DROP COLUMN superseded_by; CREATE TABLE exposures_old (skill_id TEXT NOT NULL REFERENCES skills(id), agent TEXT NOT NULL CHECK (agent IN ('codex','claude')), scope TEXT NOT NULL, path TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY (agent, path)); INSERT INTO exposures_old SELECT * FROM exposures WHERE agent IN ('codex','claude'); DROP TABLE exposures; ALTER TABLE exposures_old RENAME TO exposures; CREATE TABLE profiles_old (id TEXT PRIMARY KEY, name TEXT NOT NULL, agent TEXT NOT NULL CHECK (agent IN ('codex','claude')), scope TEXT NOT NULL CHECK (scope IN ('global','project')), project_path TEXT, updated_at TEXT NOT NULL, CHECK ((scope = 'global' AND project_path IS NULL) OR (scope = 'project' AND project_path IS NOT NULL))); INSERT INTO profiles_old SELECT * FROM profiles WHERE agent IN ('codex','claude'); DELETE FROM profile_skills WHERE profile_id NOT IN (SELECT id FROM profiles_old); DROP TABLE profiles; ALTER TABLE profiles_old RENAME TO profiles; PRAGMA user_version=1; PRAGMA foreign_keys=ON;",
   );
   const reopened = openCatalog(path);
   try {
     const after = catalogState(reopened);
-    expect(after.profiles).toEqual(before.profiles);
-    expect(after.profile_skills).toEqual(before.profile_skills);
+    expect(after.profiles).toEqual(
+      (before.profiles as any[]).filter((p) => p.agent !== "antigravity"),
+    );
+    expect(after.profile_skills).toEqual(
+      (before.profile_skills as any[]).filter((m) => m.profile_id !== "starter-antigravity"),
+    );
     expect(after.group_skills).toEqual(before.group_skills);
     expect(
       (reopened.query("PRAGMA user_version").get() as any).user_version,
-    ).toBe(5);
+    ).toBe(6);
+    expect(() =>
+      saveProfile(reopened, {
+        id: "migrated-agy",
+        name: "Migrated Antigravity",
+        agent: "antigravity",
+        scope: "global",
+        skill_ids: [],
+      }),
+    ).not.toThrow();
     expect((after.skills as any[]).every((s) => s.customization)).toBe(true);
     expect(after.skills.every((s: any) => "superseded_by" in s)).toBe(true);
     for (const file of [path, path + "-wal", path + "-shm"])
@@ -1283,6 +1298,7 @@ test("instruction files show which agent reads them, follow imports, and save th
   expect(personal.imports.map((i) => i.raw)).toEqual(["~/.agents/AGENTS.md"]);
   expect(reader(file(project, join(project, "AGENTS.md")), "claude")).toBe("ignored");
   expect(reader(file(project, join(project, "AGENTS.md")), "codex")).toBe("read");
+  expect(reader(file(project, join(project, "AGENTS.md")), "antigravity")).toBe("read");
 
   const path = join(f.home, ".claude/CLAUDE.md");
   const doc = readConfig(f.db, f.home, f.repo, path);
@@ -1333,4 +1349,506 @@ test("library skills take the checkout's GitHub source, Later stays off by defau
   expect(libraryOnly().length).toBeGreaterThan(0);
   scanCatalog(f.db, null, f.home);
   expect(libraryOnly()).toEqual([]);
+});
+
+test("Antigravity scans global, legacy, project, skills.json manifests, and local plugins", () => {
+  const f = fixture(),
+    project = join(f.base, "repos/agy-app"),
+    extraDir = join(f.base, "shared-agy-skills"),
+    inheritedDir = join(f.base, "inherited-agy-skills");
+  f.add("agy-global", "", "# Global", join(f.home, ".gemini/config/skills"));
+  f.add("agy-legacy", "", "# Legacy", join(f.home, ".gemini/antigravity/skills"));
+  f.add("agy-proj", "", "# Proj", join(project, ".agent/skills"));
+  f.add("manifest-on", "", "# On", extraDir);
+  f.add("manifest-off", "", "# Off", extraDir);
+  f.add("nested-skill", "", "# Nested", join(extraDir, "team"));
+  f.add("inherited-on", "", "# Inherited on", inheritedDir);
+  f.add("inherited-off", "", "# Inherited off", inheritedDir);
+  f.write(
+    join(f.base, "team-skills.json"),
+    JSON.stringify({ entries: [{ path: inheritedDir }] }),
+  );
+  f.write(
+    join(f.home, ".gemini/config/skills.json"),
+    JSON.stringify({
+      inherits: [
+        { path: join(f.base, "team-skills.json"), exclude: ["inherited-off"] },
+      ],
+      entries: [
+        { path: extraDir, exclude: ["manifest-off"] },
+        { path: extraDir, include_only: ["team/nested-skill"] },
+      ],
+    }),
+  );
+  const pluginDir = join(f.home, ".gemini/config/plugins/team-kit");
+  f.write(
+    join(pluginDir, "plugin.json"),
+    JSON.stringify({
+      name: "team-kit",
+      version: "0.4.0",
+      author: { name: "Kit Author" },
+    }),
+  );
+  f.add("kit-skill", "", "# Plugin", join(pluginDir, "skills"));
+  const disabledPluginDir = join(f.home, ".gemini/config/plugins/off-kit");
+  f.write(join(disabledPluginDir, "plugin.json"), JSON.stringify({ name: "off-kit" }));
+  f.add("off-kit-skill", "", "# Off plugin", join(disabledPluginDir, "skills"));
+  f.write(
+    join(f.home, ".gemini/config/config.json"),
+    JSON.stringify({ plugins: { "off-kit": { enabled: false } } }),
+  );
+
+  saveProjectRoots(f.db, [join(f.base, "repos")], f.home);
+  scanCatalog(f.db, f.library, f.home);
+
+  const state = catalogState(f.db),
+    rows = state.skills as any[];
+  const byName = (name: string) => rows.find((s) => s.name === name);
+  const setupGlobal = currentSetup(f.db, "antigravity", null);
+  const stateOf = (setup: ReturnType<typeof currentSetup>, name: string) =>
+    setup.skills.find((e) => e.skill_id === byName(name)?.id)?.state;
+
+  expect(stateOf(setupGlobal, "agy-global")).toBe("on");
+  expect(stateOf(setupGlobal, "agy-legacy")).toBe("on");
+  expect(stateOf(setupGlobal, "diagnosing-bugs")).toBe("on"); // via ~/.agents/skills
+  expect(stateOf(setupGlobal, "manifest-on")).toBe("on");
+  expect(stateOf(setupGlobal, "manifest-off")).toBe("off");
+  expect(stateOf(setupGlobal, "nested-skill")).toBe("on");
+  expect(stateOf(setupGlobal, "inherited-on")).toBe("on");
+  expect(stateOf(setupGlobal, "inherited-off")).toBe("off");
+  expect(stateOf(setupGlobal, "kit-skill")).toBe("on");
+  expect(stateOf(setupGlobal, "off-kit-skill")).toBe("off");
+  expect(byName("kit-skill").external).toBe(1);
+  expect(byName("kit-skill").author).toBe("Kit Author");
+  expect(byName("kit-skill").package_version).toBe("0.4.0");
+
+  const setupProj = currentSetup(f.db, "antigravity", project);
+  expect(stateOf(setupProj, "agy-proj")).toBe("on");
+  expect(stateOf(setupGlobal, "agy-proj")).toBeUndefined();
+});
+
+test("Antigravity Apply creates links, updates skills.json excludes, warns on auto-discovered skills, and Undoes cleanly", () => {
+  const f = fixture(),
+    manifestFile = join(f.home, ".gemini/config/skills.json"),
+    extraDir = join(f.base, "agy-managed");
+  f.add("managed-a", "", "# A", extraDir);
+  f.add("managed-b", "", "# B", extraDir);
+  const originalManifest = JSON.stringify(
+    {
+      inherits: [{ path: "/nonexistent/shared.json" }],
+      entries: [{ path: extraDir, exclude: ["managed-b"] }],
+    },
+    null,
+    2,
+  );
+  f.write(manifestFile, originalManifest);
+  scanCatalog(f.db, f.library, f.home);
+
+  // Profile selects pr-writing (new link) and managed-b (re-enable in skills.json),
+  // deselecting managed-a (exclude in skills.json) and ~/.agents/skills entries (auto-discovered warning).
+  saveProfile(f.db, {
+    id: "agy-work",
+    name: "Antigravity work",
+    agent: "antigravity",
+    scope: "global",
+    skill_ids: [f.id("pr-writing"), f.id("managed-b")],
+  });
+  const review = prepareActivation(f.db, "agy-work", f.library, f.home);
+  expect(review.plan.blockers).toEqual([]);
+  expect(review.plan.warnings.join(" ")).toContain("auto-discovered");
+  expect(review.plan.links).toEqual([
+    {
+      source: join(f.shared, "pr-writing"),
+      target: join(f.home, ".gemini/config/skills/pr-writing"),
+    },
+  ]);
+
+  const run = applyActivation(f.db, review, f.library, f.home);
+  expect(run.status).toBe("applied");
+  expect(
+    lstatSync(join(f.home, ".gemini/config/skills/pr-writing")).isSymbolicLink(),
+  ).toBe(true);
+  const updated = JSON.parse(readFileSync(manifestFile, "utf8"));
+  expect(updated.inherits).toEqual([{ path: "/nonexistent/shared.json" }]);
+  expect(updated.entries[0].exclude).toEqual(["managed-a"]);
+
+  // Undo restores exact skills.json bytes and removes only the created symlink.
+  undoActivation(f.db, run.id!);
+  expect(readFileSync(manifestFile, "utf8")).toBe(originalManifest);
+  expect(existsSync(join(f.home, ".gemini/config/skills/pr-writing"))).toBe(false);
+
+  // Reset blocks when auto-discovered skills (~/.agents/skills) are present.
+  const blockedReset = prepareActivation(
+    f.db,
+    resetTargetId("antigravity", null),
+    f.library,
+    f.home,
+  );
+  expect(blockedReset.plan.blockers.join(" ")).toContain("auto-discovered");
+
+  // When only skills.json skills are exposed, Turn all off succeeds via exclude and undoes cleanly.
+  rmSync(join(f.home, ".agents/skills"), { recursive: true, force: true });
+  scanCatalog(f.db, f.library, f.home);
+  const cleanReset = prepareActivation(
+    f.db,
+    resetTargetId("antigravity", null),
+    f.library,
+    f.home,
+  );
+  expect(cleanReset.plan.blockers).toEqual([]);
+  const resetRun = applyActivation(f.db, cleanReset, f.library, f.home);
+  expect(resetRun.status).toBe("applied");
+  const afterReset = JSON.parse(readFileSync(manifestFile, "utf8"));
+  expect(afterReset.entries[0].exclude.sort()).toEqual(["managed-a", "managed-b"]);
+  undoActivation(f.db, resetRun.id!);
+  expect(readFileSync(manifestFile, "utf8")).toBe(originalManifest);
+});
+
+test("Antigravity rules, GEMINI.md, @[label](path) includes, triggers, 24 KB cap, and journaled edits work", () => {
+  const f = fixture(),
+    project = join(f.base, "agy-project");
+  f.write(join(f.home, ".gemini/shared-rule.md"), "Shared Antigravity rule.\n");
+  f.write(
+    join(f.home, ".gemini/GEMINI.md"),
+    "Global rules.\n@[Shared](~/.gemini/shared-rule.md)\n`@[Ignored](ignored.md)`\n",
+  );
+  f.write(
+    join(f.home, ".gemini/config/rules/ts.md"),
+    "---\ntrigger: glob\nglobs: '*.ts'\n---\nUse strict types.\n",
+  );
+  f.write(
+    join(project, "GEMINI.md"),
+    "Project GEMINI rules.\n" + "x".repeat(25_000) + "\n",
+  );
+  f.write(
+    join(project, ".agents/rules/review.md"),
+    "---\ntrigger: model_decision\ndescription: Review guidance\n---\nCheck edge cases.\n",
+  );
+  f.write(join(project, "AGENTS.md"), "Shared project AGENTS rules.\n");
+  saveProfile(f.db, {
+    name: "agy-proj",
+    agent: "antigravity",
+    scope: "project",
+    project_path: project,
+    skill_ids: [],
+  });
+  scanCatalog(f.db, f.library, f.home);
+
+  const inventory = configInventory(f.db, f.home, f.repo);
+  const file = (location: string, path: string) =>
+    inventory.locations.find((l) => l.id === location)!.files.find((x) => x.path === path)!;
+  const reader = (x: any, agent: string) =>
+    x.readers.find((r: any) => r.agent === agent);
+
+  const globalGemini = file("global", join(f.home, ".gemini/GEMINI.md"));
+  expect(reader(globalGemini, "antigravity")?.status).toBe("read");
+  expect(globalGemini.imports.map((i) => i.raw)).toEqual(["~/.gemini/shared-rule.md"]);
+  expect(
+    reader(file("global", join(f.home, ".gemini/shared-rule.md")), "antigravity")?.status,
+  ).toBe("imported");
+  expect(
+    reader(file("global", join(f.home, ".gemini/config/rules/ts.md")), "antigravity")?.note,
+  ).toContain("glob: *.ts");
+
+  const projGemini = file(project, join(project, "GEMINI.md"));
+  expect(reader(projGemini, "antigravity")?.note).toContain("24 KB");
+  expect(
+    reader(file(project, join(project, ".agents/rules/review.md")), "antigravity")?.note,
+  ).toContain("model decision");
+  expect(reader(file(project, join(project, "AGENTS.md")), "antigravity")?.status).toBe(
+    "read",
+  );
+
+  // Creating/editing Antigravity config files validates JSON and supports Undo.
+  const manifestPath = join(project, ".agents/skills.json");
+  expect(() =>
+    saveConfig(f.db, f.home, f.repo, {
+      path: manifestPath,
+      content: "not json",
+      base_hash: "absent",
+    }),
+  ).toThrow(/invalid JSON/);
+  const saved = saveConfig(f.db, f.home, f.repo, {
+    path: manifestPath,
+    content: '{"entries":[]}\n',
+    base_hash: "absent",
+  });
+  expect(readFileSync(manifestPath, "utf8")).toBe('{"entries":[]}\n');
+  undoActivation(f.db, saved.id!);
+  expect(existsSync(manifestPath)).toBe(false);
+});
+
+test("Antigravity rules.json and plugins.json are listed and validated as manifests", () => {
+  const f = fixture(),
+    project = join(f.base, "manifest-proj");
+  mkdirSync(project);
+  saveProfile(f.db, {
+    name: "manifest-proj",
+    agent: "antigravity",
+    scope: "project",
+    project_path: project,
+    skill_ids: [],
+  });
+  scanCatalog(f.db, f.library, f.home);
+
+  const inventory = configInventory(f.db, f.home, f.repo);
+  const pathsFor = (id: string) =>
+    inventory.locations.find((l) => l.id === id)!.files.map((x) => x.path);
+  expect(pathsFor("global")).toEqual(
+    expect.arrayContaining([
+      join(f.home, ".gemini/config/rules.json"),
+      join(f.home, ".gemini/config/plugins.json"),
+    ]),
+  );
+  expect(pathsFor(project)).toEqual(
+    expect.arrayContaining([
+      join(project, ".agents/rules.json"),
+      join(project, ".agents/plugins.json"),
+    ]),
+  );
+
+  const rulesManifest = join(project, ".agents/rules.json");
+  for (const bad of [
+    '{"entries": "not-an-array"}',
+    '{"entries": [{}]}',
+    '{"entries": [{"path": "rules", "exclude": [123]}]}',
+    '{"inherits": [{"path": ""}]}',
+  ])
+    expect(() =>
+      saveConfig(f.db, f.home, f.repo, {
+        path: rulesManifest,
+        content: bad,
+        base_hash: "absent",
+      }),
+    ).toThrow(/invalid JSON/);
+
+  const valid = JSON.stringify(
+    {
+      inherits: [{ path: "~/.gemini/config/rules.json" }],
+      entries: [{ path: "team/rules", exclude: ["draft.md"] }],
+    },
+    null,
+    2,
+  );
+  const run = saveConfig(f.db, f.home, f.repo, {
+    path: rulesManifest,
+    content: valid,
+    base_hash: "absent",
+  });
+  expect(readFileSync(rulesManifest, "utf8")).toBe(valid);
+  undoActivation(f.db, run.id!);
+  expect(existsSync(rulesManifest)).toBe(false);
+});
+
+test("Antigravity hooks.json validates lifecycle schema and mcp_config.json stays read-only with redacted secrets", () => {
+  const f = fixture(),
+    hooksPath = join(f.home, ".gemini/config/hooks.json"),
+    mcpPath = join(f.home, ".gemini/config/mcp_config.json");
+  f.write(
+    hooksPath,
+    JSON.stringify({
+      lint: { PostToolUse: [{ matcher: "run_command", hooks: [{ command: "./lint.sh" }] }] },
+      paused: { enabled: false, Stop: [{ command: "./check.sh" }] },
+    }),
+  );
+  f.write(
+    mcpPath,
+    JSON.stringify({
+      mcpServers: {
+        sqlite: {
+          command: "sqlite-mcp",
+          args: ["--db", "local.sqlite"],
+          env: { API_TOKEN: "super-secret-value" },
+        },
+        remote: {
+          url: "https://mcp.example.com/mcp",
+          headers: { Authorization: "Bearer super-secret-token-123456" },
+        },
+      },
+    }),
+  );
+
+  const inventory = configInventory(f.db, f.home, f.repo);
+  const globalFiles = inventory.locations.find((l) => l.id === "global")!.files;
+  const hooksFile = globalFiles.find((x) => x.path === hooksPath)!;
+  const mcpFile = globalFiles.find((x) => x.path === mcpPath)!;
+  expect(hooksFile.readers[0].note).toContain("1 enabled, 1 disabled");
+  expect(mcpFile.readonly).toBe(true);
+  expect(mcpFile.readers[0].note).toContain("2 configured");
+
+  // hooks.json validates hook spec shapes and saves with Undo.
+  const hooksDoc = readConfig(f.db, f.home, f.repo, hooksPath);
+  expect(() =>
+    saveConfig(f.db, f.home, f.repo, {
+      path: hooksPath,
+      content: JSON.stringify({ broken: { enabled: "yes" } }),
+      base_hash: hooksDoc.hash,
+    }),
+  ).toThrow(/enabled.*boolean/);
+  expect(() =>
+    saveConfig(f.db, f.home, f.repo, {
+      path: hooksPath,
+      content: JSON.stringify({ broken: { PreToolUse: {} } }),
+      base_hash: hooksDoc.hash,
+    }),
+  ).toThrow(/PreToolUse.*array/);
+  const updatedHooks = JSON.stringify({ lint: { enabled: true, Stop: [] } }, null, 2);
+  const run = saveConfig(f.db, f.home, f.repo, {
+    path: hooksPath,
+    content: updatedHooks,
+    base_hash: hooksDoc.hash,
+  });
+  expect(readFileSync(hooksPath, "utf8")).toBe(updatedHooks);
+  undoActivation(f.db, run.id!);
+  expect(readFileSync(hooksPath, "utf8")).toBe(hooksDoc.content);
+
+  // mcp_config.json redacts env/headers/tokens on read and refuses writes.
+  const mcpDoc = readConfig(f.db, f.home, f.repo, mcpPath);
+  expect(mcpDoc.content).not.toContain("super-secret-value");
+  expect(mcpDoc.content).not.toContain("super-secret-token-123456");
+  const parsedMcp = JSON.parse(mcpDoc.content);
+  expect(parsedMcp.mcpServers.sqlite.command).toBe("sqlite-mcp");
+  expect(parsedMcp.mcpServers.sqlite.env.API_TOKEN).toBe("[redacted]");
+  expect(parsedMcp.mcpServers.remote.headers.Authorization).toBe("[redacted]");
+  expect(() =>
+    saveConfig(f.db, f.home, f.repo, {
+      path: mcpPath,
+      content: "{}",
+      base_hash: mcpDoc.hash,
+    }),
+  ).toThrow(/read-only/);
+
+  // Unparseable mcp_config.json never leaks raw bytes.
+  f.write(mcpPath, "{ broken: Bearer sk-verysecretkey123456789 }");
+  const brokenDoc = readConfig(f.db, f.home, f.repo, mcpPath);
+  expect(brokenDoc.content).not.toContain("sk-verysecretkey123456789");
+  expect(brokenDoc.content).toContain("Unparseable JSON");
+});
+
+test("Antigravity rules budget sums always-on global and project rules, expands includes, caps at 24 KB, and excludes conditional rules", () => {
+  const f = fixture(),
+    project = join(f.base, "budget-proj");
+  f.write(join(f.home, ".gemini/included.md"), "A".repeat(4_000) + "\n");
+  f.write(
+    join(f.home, ".gemini/GEMINI.md"),
+    "@[Included](~/.gemini/included.md)\n" + "B".repeat(4_000) + "\n",
+  );
+  // Conditional rules should not consume the always-on rules budget.
+  f.write(
+    join(f.home, ".gemini/config/rules/conditional.md"),
+    "---\ntrigger: glob\nglobs: '*.ts'\n---\n" + "C".repeat(20_000) + "\n",
+  );
+  // Over-24KB rule is capped on line boundaries; multiple large rules cross 20,000 tokens.
+  const bigLines = Array.from({ length: 300 }, () => "D".repeat(100)).join("\n");
+  f.write(join(project, "GEMINI.md"), bigLines);
+  f.write(join(project, "AGENTS.md"), bigLines);
+  f.write(join(project, ".agents/GEMINI.md"), bigLines);
+  f.write(join(project, ".agents/AGENTS.md"), bigLines);
+  saveProfile(f.db, {
+    name: "budget-proj",
+    agent: "antigravity",
+    scope: "project",
+    project_path: project,
+    skill_ids: [],
+  });
+  scanCatalog(f.db, f.library, f.home);
+
+  const inventory = configInventory(f.db, f.home, f.repo);
+  const globalBudget = inventory.locations.find((l) => l.id === "global")!
+    .antigravity_rules_budget;
+  // ~8,000 chars -> ~2,000 tokens (status: ok), conditional rule excluded.
+  expect(globalBudget.status).toBe("ok");
+  expect(globalBudget.files.map((x) => x.path)).toEqual([
+    join(f.home, ".gemini/GEMINI.md"),
+  ]);
+  expect(globalBudget.tokens).toBeGreaterThanOrEqual(2_000);
+  expect(globalBudget.tokens).toBeLessThan(2_500);
+
+  const projBudget = inventory.locations.find((l) => l.id === project)!
+    .antigravity_rules_budget;
+  // 4 capped 24 KB project rules (~6,000 tokens each) + ~2,000 global > 20,000 budget.
+  expect(projBudget.status).toBe("over");
+  expect(projBudget.tokens).toBeGreaterThan(20_000);
+  expect(projBudget.files.filter((x) => x.truncated)).toHaveLength(4);
+  expect(projBudget.files.every((x) => x.bytes <= 24_000)).toBe(true);
+});
+
+test("Antigravity skills.json registration helper validates folders, reports overlaps, supports exclude_all, and Undoes cleanly", async () => {
+  const f = fixture(),
+    manifestFile = join(f.home, ".gemini/config/skills.json");
+  const initialSetup = currentSetup(f.db, "antigravity", null) as any;
+  expect(initialSetup.antigravity_manifest.exists).toBe(false);
+  expect(initialSetup.antigravity_manifest.suggested_folder).toBe(f.shared);
+  expect(initialSetup.antigravity_manifest.auto_discovered_count).toBe(2);
+
+  // Rejects auto-discovered folders because exclude cannot disable them.
+  expect(() =>
+    registerAntigravityManifestFolder(
+      f.db,
+      { folder: join(f.home, ".agents/skills") },
+      f.library,
+      f.home,
+    ),
+  ).toThrow(/already auto-discovered/);
+
+  // Registers the tracked shared library with exclude_all, reports overlapping ~/.agents/skills symlinks.
+  const registered = registerAntigravityManifestFolder(
+    f.db,
+    { folder: f.shared, exclude_all: true },
+    f.library,
+    f.home,
+  );
+  expect(registered.status).toBe("applied");
+  expect(registered.skills_found).toBe(4);
+  expect(registered.overlapping_auto_paths).toHaveLength(2);
+  const parsed = JSON.parse(readFileSync(manifestFile, "utf8"));
+  expect(parsed.entries).toEqual([
+    {
+      path: f.shared,
+      exclude: ["diagnosing-bugs", "pr-writing", "progress-check", "useful-tests"],
+    },
+  ]);
+
+  // Rejects duplicate registration of the same folder.
+  expect(() =>
+    registerAntigravityManifestFolder(
+      f.db,
+      { folder: f.shared },
+      f.library,
+      f.home,
+    ),
+  ).toThrow(/already registered/);
+
+  // Undo removes the created skills.json cleanly.
+  undoActivation(f.db, registered.id!);
+  expect(existsSync(manifestFile)).toBe(false);
+
+  // HTTP endpoint enforces same-origin and X-Skill-Catalog header.
+  const handler = createHandler(f.db, f.library, f.home);
+  const resBad = await handler(
+    new Request("http://127.0.0.1:4317/api/antigravity/manifest-folder", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://other.example",
+        "X-Skill-Catalog": "1",
+      },
+      body: JSON.stringify({ folder: f.shared }),
+    }),
+  );
+  expect(resBad.status).toBe(403);
+  const resOk = await handler(
+    new Request("http://127.0.0.1:4317/api/antigravity/manifest-folder", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://127.0.0.1:4317",
+        "X-Skill-Catalog": "1",
+      },
+      body: JSON.stringify({ folder: f.shared }),
+    }),
+  );
+  expect(resOk.status).toBe(200);
+  const body = await resOk.json();
+  expect(body.skills_found).toBe(4);
 });

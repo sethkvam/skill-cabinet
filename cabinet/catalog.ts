@@ -14,6 +14,7 @@ import {
   activationHistory,
   applyPrepared,
   prepareChanges,
+  prepareEdit,
   undoActivation,
   type PreparedActivation,
 } from "./activation";
@@ -75,6 +76,7 @@ type Root = {
   external?: boolean;
   lock?: Row;
   plugin?: Row;
+  agyPlugin?: { dirName: string; manifest: Row; enabled: boolean };
 };
 const text = (v: any): string | null =>
   typeof v === "string" || typeof v === "number" ? String(v) : null;
@@ -87,7 +89,7 @@ export function openCatalog(path: string) {
     "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;",
   );
   const version = (db.query("PRAGMA user_version").get() as Row).user_version;
-  if (version > 5) throw new Error("This catalog uses a newer schema.");
+  if (version > 6) throw new Error("This catalog uses a newer schema.");
   db.run(readFileSync(join(HERE, "schema.sql"), "utf8"));
   // Versions 4 and 5 add customization, update-check, and family columns.
   const added: [string, string, string][] = [
@@ -111,6 +113,61 @@ export function openCatalog(path: string) {
       )
     )
       db.run(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+  // Version 6 widens agent CHECK constraints on exposures and profiles to include 'antigravity'.
+  const tableSql = (name: string) =>
+    (
+      db
+        .query("SELECT sql FROM sqlite_master WHERE type='table' AND name=?")
+        .get(name) as Row | null
+    )?.sql ?? "";
+  if (
+    !tableSql("exposures").includes("'antigravity'") ||
+    !tableSql("profiles").includes("'antigravity'")
+  ) {
+    db.run("PRAGMA foreign_keys = OFF;");
+    try {
+      db.transaction(() => {
+        if (!tableSql("exposures").includes("'antigravity'")) {
+          db.run(`
+            CREATE TABLE exposures_v6 (
+              skill_id TEXT NOT NULL REFERENCES skills(id),
+              agent TEXT NOT NULL CHECK (agent IN ('codex','claude','antigravity')),
+              scope TEXT NOT NULL,
+              path TEXT NOT NULL,
+              state TEXT NOT NULL,
+              PRIMARY KEY (agent, path)
+            );
+            INSERT INTO exposures_v6 SELECT skill_id, agent, scope, path, state FROM exposures;
+            DROP TABLE exposures;
+            ALTER TABLE exposures_v6 RENAME TO exposures;
+          `);
+        }
+        if (!tableSql("profiles").includes("'antigravity'")) {
+          db.run(`
+            CREATE TABLE profiles_v6 (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              agent TEXT NOT NULL CHECK (agent IN ('codex','claude','antigravity')),
+              scope TEXT NOT NULL CHECK (scope IN ('global','project')),
+              project_path TEXT,
+              updated_at TEXT NOT NULL,
+              CHECK ((scope = 'global' AND project_path IS NULL) OR
+                     (scope = 'project' AND project_path IS NOT NULL))
+            );
+            INSERT INTO profiles_v6 SELECT id, name, agent, scope, project_path, updated_at FROM profiles;
+            DROP TABLE profiles;
+            ALTER TABLE profiles_v6 RENAME TO profiles;
+          `);
+        }
+      })();
+    } finally {
+      db.run("PRAGMA foreign_keys = ON;");
+    }
+    const fk = db.query("PRAGMA foreign_key_check").all();
+    if (fk.length)
+      throw new Error("Schema migration failed foreign key verification.");
+  }
+  db.run("PRAGMA user_version = 6;");
   // Activation backups can include private host settings.
   if (path !== ":memory:")
     for (const file of [path, path + "-wal", path + "-shm"])
@@ -222,7 +279,209 @@ function findProjects(root: string, warnings: string[]) {
 }
 
 const hasProjectSkills = (dir: string) =>
-  [".agents/skills", ".claude/skills"].some((d) => existsSync(join(dir, d)));
+  [".agents/skills", ".claude/skills", ".agent/skills", ".agents/skills.json"].some(
+    (d) => existsSync(join(dir, d)),
+  );
+
+function resolveManifestPath(raw: string, baseDir: string, home: string) {
+  if (raw.startsWith("~/")) return join(home, raw.slice(2));
+  if (isAbsolute(raw)) return raw;
+  return resolve(baseDir, raw);
+}
+
+// Antigravity skills.json uses literal string matching (no wildcards): bare names
+// match the skill folder name; patterns with `/` match the directory path suffix.
+function matchesAntigravityPattern(
+  pattern: string,
+  folderName: string,
+  skillDir: string,
+) {
+  if (!pattern.includes("/")) return pattern === folderName;
+  const normalized = skillDir.split(sep).join("/");
+  return normalized.endsWith(pattern);
+}
+
+type ManifestSkill = {
+  file: string;
+  dir: string;
+  item: string;
+  entryPath: string;
+  entryIndex: number | null;
+  manifestPath: string;
+  enabled: boolean;
+};
+
+function scanAntigravityManifest(
+  manifestPath: string,
+  baseDir: string,
+  home: string,
+  warnings: string[],
+  depth = 0,
+  seen = new Set<string>(),
+): ManifestSkill[] {
+  if (!existsSync(manifestPath) || depth > 8) return [];
+  let canonical: string;
+  try {
+    if (!statSync(manifestPath).isFile()) return [];
+    canonical = realpathSync(manifestPath);
+  } catch {
+    return [];
+  }
+  if (seen.has(canonical)) return [];
+  const nextSeen = new Set(seen).add(canonical);
+  const manifest = readObject(manifestPath, warnings);
+  const results: ManifestSkill[] = [];
+  const resolveBase =
+    basename(dirname(manifestPath)) === ".agents"
+      ? dirname(dirname(manifestPath))
+      : baseDir;
+
+  if (Array.isArray(manifest.inherits)) {
+    for (const inh of manifest.inherits) {
+      if (!inh || typeof inh.path !== "string") continue;
+      const target = resolveManifestPath(inh.path, resolveBase, home);
+      const inherited = scanAntigravityManifest(
+        target,
+        baseDir,
+        home,
+        warnings,
+        depth + 1,
+        nextSeen,
+      );
+      const inc = Array.isArray(inh.include_only) ? inh.include_only : null;
+      const exc = Array.isArray(inh.exclude) ? inh.exclude : null;
+      for (const item of inherited) {
+        const folder = basename(item.dir);
+        const okInc =
+          !inc ||
+          inc.some(
+            (p: unknown) =>
+              typeof p === "string" &&
+              matchesAntigravityPattern(p, folder, item.dir),
+          );
+        const isExc =
+          !!exc &&
+          exc.some(
+            (p: unknown) =>
+              typeof p === "string" &&
+              matchesAntigravityPattern(p, folder, item.dir),
+          );
+        results.push({
+          ...item,
+          entryIndex: null,
+          enabled: item.enabled && okInc && !isExc,
+        });
+      }
+    }
+  }
+
+  if (Array.isArray(manifest.entries)) {
+    for (let i = 0; i < manifest.entries.length; i++) {
+      const entry = manifest.entries[i];
+      if (!entry || typeof entry.path !== "string") continue;
+      const entryDir = resolveManifestPath(entry.path, resolveBase, home);
+      if (!existsSync(entryDir)) continue;
+      try {
+        if (!statSync(entryDir).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+      const inc = Array.isArray(entry.include_only)
+        ? entry.include_only.filter(
+            (p: unknown): p is string =>
+              typeof p === "string" &&
+              !p.startsWith("/") &&
+              !p.split("/").includes(".."),
+          )
+        : null;
+      const exc = Array.isArray(entry.exclude)
+        ? entry.exclude.filter((p: unknown): p is string => typeof p === "string")
+        : null;
+      const discovered = new Map<string, { file: string; dir: string; item: string }>();
+      try {
+        for (const child of readdirSync(entryDir, { withFileTypes: true })) {
+          if (child.name.startsWith(".") && child.name !== ".system") continue;
+          const dir = join(entryDir, child.name);
+          const isDir =
+            child.isDirectory() ||
+            (child.isSymbolicLink() && existsSync(dir) && statSync(dir).isDirectory());
+          if (!isDir) continue;
+          const file = join(dir, "SKILL.md");
+          if (existsSync(file))
+            discovered.set(file, { file, dir, item: child.name });
+        }
+      } catch (error) {
+        warnings.push(`Cannot scan ${entryDir}: ${error}`);
+      }
+      // Explicit relative subpaths in include_only can target nested skills.
+      if (inc) {
+        for (const sub of inc) {
+          if (!sub.includes("/")) continue;
+          const dir = join(entryDir, sub);
+          const file = join(dir, "SKILL.md");
+          if (existsSync(file)) discovered.set(file, { file, dir, item: sub });
+        }
+      }
+      for (const found of discovered.values()) {
+        const folder = basename(found.dir);
+        const okInc = !inc || inc.includes(found.item) || inc.includes(folder);
+        const isExc =
+          !!exc &&
+          exc.some((p) => matchesAntigravityPattern(p, folder, found.dir));
+        results.push({
+          ...found,
+          entryPath: entry.path,
+          entryIndex: depth === 0 ? i : null,
+          manifestPath,
+          enabled: okInc && !isExc,
+        });
+      }
+    }
+  }
+  return results;
+}
+
+function antigravityPluginRoots(
+  pluginsDir: string,
+  scope: string,
+  configPlugins: Row,
+  warnings: string[],
+): Root[] {
+  if (!existsSync(pluginsDir)) return [];
+  try {
+    if (!statSync(pluginsDir).isDirectory()) return [];
+  } catch {
+    return [];
+  }
+  const out: Root[] = [];
+  for (const child of readdirSync(pluginsDir, { withFileTypes: true })) {
+    if (child.name.startsWith(".")) continue;
+    const dir = join(pluginsDir, child.name);
+    const isDir =
+      child.isDirectory() ||
+      (child.isSymbolicLink() && existsSync(dir) && statSync(dir).isDirectory());
+    if (!isDir) continue;
+    const manifestFile = [
+      join(dir, "plugin.json"),
+      join(dir, ".antigravity-plugin/plugin.json"),
+      join(dir, ".gemini-plugin/plugin.json"),
+    ].find((p) => existsSync(p));
+    if (!manifestFile || !existsSync(join(dir, "skills"))) continue;
+    const manifest = readObject(manifestFile, warnings);
+    const configured = configPlugins?.[child.name]?.enabled;
+    const enabled =
+      typeof configured === "boolean" ? configured : manifest.disabled !== true;
+    out.push({
+      path: join(dir, "skills"),
+      origin: "Antigravity plugin",
+      agent: "antigravity",
+      scope,
+      external: true,
+      agyPlugin: { dirName: child.name, manifest, enabled },
+    });
+  }
+  return out;
+}
 
 export function projectRoots(db: Database): string[] {
   const row = db
@@ -277,7 +536,7 @@ export function scanCatalog(
     return projectWarnings.get(project)!;
   };
   const sinkFor = (root: Root) =>
-    root.plugin
+    root.plugin || root.agyPlugin
       ? notices
       : root.scope && root.scope !== "global"
         ? projectSink(root.scope)
@@ -288,6 +547,10 @@ export function scanCatalog(
   const trackedSource = tracked ? librarySource(tracked) : null;
   const codex = readObject(join(home, ".codex/config.toml"), warnings, true);
   const claude = readObject(join(home, ".claude/settings.json"), warnings);
+  const antigravityConfig = readObject(
+    join(home, ".gemini/config/config.json"),
+    notices,
+  );
   // Copies of locked installs elsewhere inherit provenance only by identical content.
   const lockedHashes = new Map<string, { entry: Row; label: string }>();
   const indexLock = (entries: Row, label: string) => {
@@ -308,12 +571,26 @@ export function scanCatalog(
             path: join(tracked, ".config/opencode/skills"),
             origin: "tracked OpenCode",
           },
+          {
+            path: join(tracked, ".gemini/config/skills"),
+            origin: "tracked Antigravity",
+          },
+          {
+            path: join(tracked, ".gemini/antigravity/skills"),
+            origin: "tracked Antigravity",
+          },
         ]
       : []),
     {
       path: join(home, ".agents/skills"),
       origin: "shared library",
       agent: "codex",
+      scope: "global",
+    },
+    {
+      path: join(home, ".agents/skills"),
+      origin: "shared library",
+      agent: "antigravity",
       scope: "global",
     },
     {
@@ -329,10 +606,28 @@ export function scanCatalog(
       scope: "global",
     },
     {
+      path: join(home, ".gemini/config/skills"),
+      origin: "Antigravity local",
+      agent: "antigravity",
+      scope: "global",
+    },
+    {
+      path: join(home, ".gemini/antigravity/skills"),
+      origin: "Antigravity local",
+      agent: "antigravity",
+      scope: "global",
+    },
+    {
       path: join(home, ".codex/plugins/cache"),
       origin: "plugin cache",
       external: true,
     },
+    ...antigravityPluginRoots(
+      join(home, ".gemini/config/plugins"),
+      "global",
+      antigravityConfig.plugins ?? {},
+      notices,
+    ),
   ];
   if (home === homedir())
     roots.push({
@@ -368,15 +663,31 @@ export function scanCatalog(
   for (const folder of projectRoots(db))
     for (const p of findProjects(folder, notices))
       addProject(p, `search folder ${folder.replace(home, "~")}`);
+  const projectLocks = new Map<string, Row>();
   for (const project of projects.keys()) {
     const projectLock =
       readObject(join(project, "skills-lock.json"), projectSink(project))
         .skills ?? {};
+    projectLocks.set(project, projectLock);
     indexLock(projectLock, `${project.replace(home, "~")}/skills-lock.json`);
     roots.push({
       path: join(project, ".agents/skills"),
       origin: "project local",
       agent: "codex",
+      scope: project,
+      lock: projectLock,
+    });
+    roots.push({
+      path: join(project, ".agents/skills"),
+      origin: "project local",
+      agent: "antigravity",
+      scope: project,
+      lock: projectLock,
+    });
+    roots.push({
+      path: join(project, ".agent/skills"),
+      origin: "project local",
+      agent: "antigravity",
       scope: project,
       lock: projectLock,
     });
@@ -387,6 +698,14 @@ export function scanCatalog(
       scope: project,
       lock: projectLock,
     });
+    roots.push(
+      ...antigravityPluginRoots(
+        join(project, ".agents/plugins"),
+        project,
+        antigravityConfig.plugins ?? {},
+        notices,
+      ),
+    );
   }
   // Claude Code plugins: only installs recorded by Claude and stored in its plugin directory.
   const pluginsDir = join(home, ".claude/plugins");
@@ -459,251 +778,323 @@ export function scanCatalog(
   };
   const skills = new Map<string, Row>(),
     exposures: Row[] = [],
-    pluginStatus: Row[] = [];
-  for (const root of roots)
-    for (const file of skillFiles(root.path, sinkFor(root))) {
-      try {
-        const path = realpathSync(file),
-          id = digest(path).slice(0, 24);
-        const raw = readFileSync(path, "utf8"),
-          { meta, body } = parseSkill(raw, basename(dirname(file)));
-        const managedSync = file.includes(
-          `${sep}.claude${sep}skills${sep}synced${sep}`,
-        );
-        const system = file.includes(`${sep}.system${sep}`);
-        const cacheParts =
-          root.origin === "plugin cache"
-            ? relative(root.path, file).split(sep)
-            : [];
-        if (!skills.has(id)) {
-          const inRepo = !!tracked && path.startsWith(tracked + sep);
-          const external = managedSync || system || !!root.external;
-          // Lock identity follows the installed folder, not a possibly customized frontmatter name.
-          let locked: Row =
-            (inRepo ? lock : root.lock)?.[basename(dirname(path))] ?? {};
-          const lockLabel = inRepo
-            ? "skills-lock.json"
-            : `${root.scope?.replace(home, "~")}/skills-lock.json`;
-          const upstreamPath = join(dirname(path), "UPSTREAM.md");
-          const upstream =
-            inRepo && existsSync(upstreamPath)
-              ? readFileSync(upstreamPath, "utf8")
-              : "";
-          const provenanceUrl = upstream.match(
-            /Repository:\s*(https:\/\/github\.com\/[^\s]+)/,
-          )?.[1];
-          const filesHash = folderHash(dirname(path));
-          let customization = "unknown",
-            customizationBasis = "No lockfile entry or upstream record.";
-          if (external) {
-            customization = "provider";
+    pluginStatus: Row[] = [],
+    autoAntigravityPaths = new Set<string>();
+  const ingest = (root: Root, file: string, manifestState?: "on" | "off") => {
+    try {
+      const path = realpathSync(file),
+        id = digest(path).slice(0, 24);
+      const raw = readFileSync(path, "utf8"),
+        { meta, body } = parseSkill(raw, basename(dirname(file)));
+      const managedSync = file.includes(
+        `${sep}.claude${sep}skills${sep}synced${sep}`,
+      );
+      const system = file.includes(`${sep}.system${sep}`);
+      const cacheParts =
+        root.origin === "plugin cache"
+          ? relative(root.path, file).split(sep)
+          : [];
+      if (!skills.has(id)) {
+        const inRepo = !!tracked && path.startsWith(tracked + sep);
+        const external = managedSync || system || !!root.external;
+        // Lock identity follows the installed folder, not a possibly customized frontmatter name.
+        let locked: Row =
+          (inRepo ? lock : root.lock)?.[basename(dirname(path))] ?? {};
+        const lockLabel = inRepo
+          ? "skills-lock.json"
+          : `${root.scope?.replace(home, "~")}/skills-lock.json`;
+        const upstreamPath = join(dirname(path), "UPSTREAM.md");
+        const upstream =
+          inRepo && existsSync(upstreamPath)
+            ? readFileSync(upstreamPath, "utf8")
+            : "";
+        const provenanceUrl = upstream.match(
+          /Repository:\s*(https:\/\/github\.com\/[^\s]+)/,
+        )?.[1];
+        const filesHash = folderHash(dirname(path));
+        let customization = "unknown",
+          customizationBasis = "No lockfile entry or upstream record.";
+        if (external) {
+          customization = "provider";
+          customizationBasis =
+            "The provider owns this skill's contents and updates.";
+        } else if (typeof locked.computedHash === "string") {
+          const same = filesHash === locked.computedHash;
+          customization = same ? "upstream" : "modified";
+          customizationBasis = same
+            ? `Matches the install hash in ${lockLabel}.`
+            : `Differs from the install hash in ${lockLabel}: local edits or added files.`;
+        } else if (provenanceUrl || locked.source) {
+          customization = "unverified";
+          customizationBasis = provenanceUrl
+            ? "UPSTREAM.md records the source; there is no install hash to compare."
+            : `${lockLabel} records the source without an install hash.`;
+        } else {
+          const match = lockedHashes.get(filesHash);
+          if (match) {
+            locked = match.entry;
+            customization = "upstream";
+            customizationBasis = `Identical to the ${match.entry.source} install recorded in ${match.label}.`;
+          } else if (inRepo) {
+            customization = "custom";
             customizationBasis =
-              "The provider owns this skill's contents and updates.";
-          } else if (typeof locked.computedHash === "string") {
-            const same = filesHash === locked.computedHash;
-            customization = same ? "upstream" : "modified";
-            customizationBasis = same
-              ? `Matches the install hash in ${lockLabel}.`
-              : `Differs from the install hash in ${lockLabel}: local edits or added files.`;
-          } else if (provenanceUrl || locked.source) {
-            customization = "unverified";
-            customizationBasis = provenanceUrl
-              ? "UPSTREAM.md records the source; there is no install hash to compare."
-              : `${lockLabel} records the source without an install hash.`;
-          } else {
-            const match = lockedHashes.get(filesHash);
-            if (match) {
-              locked = match.entry;
-              customization = "upstream";
-              customizationBasis = `Identical to the ${match.entry.source} install recorded in ${match.label}.`;
-            } else if (inRepo) {
-              customization = "custom";
-              customizationBasis =
-                "Tracked in this repository with no upstream provenance.";
-            }
+              "Tracked in this repository with no upstream provenance.";
           }
-          const pluginSource = root.plugin
-            ? text(
-                marketplaces[
-                  root.plugin.key.slice(root.plugin.key.lastIndexOf("@") + 1)
-                ]?.source?.repo,
-              )
-            : null;
-          const source =
-            locked.source ??
-            provenanceUrl?.replace("https://github.com/", "") ??
-            pluginSource ??
-            (inRepo ? trackedSource : null);
-          const declaredAuthor = text(meta.author ?? meta.metadata?.author);
-          const pluginAuthor = root.plugin
-            ? text(
-                readObject(
-                  join(root.plugin.installPath, ".claude-plugin/plugin.json"),
-                  notices,
-                ).author?.name,
-              )
-            : null;
-          const author =
-            declaredAuthor ??
-            pluginAuthor ??
-            source?.split("/")[0] ??
-            (system || cacheParts[0]?.startsWith("openai-") ? "OpenAI" : null);
-          const revision =
-            text(locked.ref) ??
-            upstream.match(/Revision:\s*`([^`]+)`/)?.[1] ??
-            text(root.plugin?.gitCommitSha) ??
-            null;
-          const packageVersion =
-            cacheParts.length > 3 ? cacheParts[2] : text(root.plugin?.version);
-          const upstreamSkillPath =
-            (locked.sourceType ?? "github") === "github" &&
-            typeof locked.skillPath === "string"
-              ? locked.skillPath
-              : null;
-          const upstreamKey = [
-            source,
-            upstreamSkillPath,
-            revision,
-            locked.computedHash,
-            customization,
-            packageVersion,
-          ].join("|");
-          if (root.plugin) {
-            const latest = marketplaceVersion(root.plugin.key);
-            pluginStatus.push({
-              skill_id: id,
-              upstream_key: upstreamKey,
-              state: !latest.version
-                ? "unknown"
-                : latest.version === packageVersion
-                  ? "current"
-                  : "update",
-              latest_version: latest.version ?? null,
-              basis: latest.version
-                ? `Version listed by the ${latest.market} marketplace${latest.refreshed ? `, refreshed ${latest.refreshed.slice(0, 10)}` : ""}.`
-                : `The ${latest.market} marketplace does not list a version for this plugin.`,
-              checked_at: latest.refreshed ?? now(),
-            });
-          }
-          const git = inRepo
-            ? Bun.spawnSync([
-                "git",
-                "-C",
-                tracked!,
-                "log",
-                "-1",
-                "--format=%cI",
-                "--",
-                relative(tracked!, dirname(path)),
-              ])
-            : null;
-          const gitDate =
-            git?.exitCode === 0 ? git.stdout.toString().trim() : "";
-          const modified = statSync(path).mtime;
-          const validModified = modified.getTime() > 86400000;
-          skills.set(id, {
-            id,
-            name: meta.name,
-            description: meta.description,
-            author,
-            author_basis: declaredAuthor
-              ? "declared author"
-              : pluginAuthor
-                ? "plugin manifest"
-                : source
-                  ? "repository owner"
-                  : author
-                    ? "provider"
-                    : "unknown",
-            source,
-            source_url:
-              provenanceUrl ?? (source ? `https://github.com/${source}` : null),
-            version: text(meta.version ?? meta.metadata?.version),
-            revision,
-            package_version: packageVersion,
-            updated_at:
-              gitDate || (validModified ? modified.toISOString() : ""),
-            updated_basis: gitDate
-              ? "local Git commit (skill directory)"
-              : validModified
-                ? "filesystem modification (SKILL.md)"
-                : "unknown (archive timestamp)",
-            content_hash: digest(raw),
-            installer_hash: text(locked.computedHash),
-            path,
-            origin: managedSync
-              ? "Claude sync"
-              : system
-                ? "Codex system"
-                : root.origin,
-            external: Number(external),
-            available: 1,
-            frontmatter: JSON.stringify(meta),
-            body,
-            customization,
-            customization_basis: customizationBasis,
-            upstream_path: upstreamSkillPath,
-            upstream_key: upstreamKey,
-            folder_hash: filesHash,
-          });
         }
-        // Codex plugins count as installed only when its configuration lists them.
-        const codexPlugin =
+        const pluginSource = root.plugin
+          ? text(
+              marketplaces[
+                root.plugin.key.slice(root.plugin.key.lastIndexOf("@") + 1)
+              ]?.source?.repo,
+            )
+          : root.agyPlugin
+            ? text(
+                typeof root.agyPlugin.manifest.repository === "string"
+                  ? root.agyPlugin.manifest.repository
+                  : root.agyPlugin.manifest.repository?.url,
+              )?.match(/github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/)?.[1] ??
+              null
+            : null;
+        const source =
+          locked.source ??
+          provenanceUrl?.replace("https://github.com/", "") ??
+          pluginSource ??
+          (inRepo ? trackedSource : null);
+        const declaredAuthor = text(meta.author ?? meta.metadata?.author);
+        const pluginAuthor = root.plugin
+          ? text(
+              readObject(
+                join(root.plugin.installPath, ".claude-plugin/plugin.json"),
+                notices,
+              ).author?.name,
+            )
+          : root.agyPlugin
+            ? text(
+                typeof root.agyPlugin.manifest.author === "string"
+                  ? root.agyPlugin.manifest.author
+                  : root.agyPlugin.manifest.author?.name,
+              )
+            : null;
+        const author =
+          declaredAuthor ??
+          pluginAuthor ??
+          source?.split("/")[0] ??
+          (system || cacheParts[0]?.startsWith("openai-") ? "OpenAI" : null);
+        const revision =
+          text(locked.ref) ??
+          upstream.match(/Revision:\s*`([^`]+)`/)?.[1] ??
+          text(root.plugin?.gitCommitSha) ??
+          null;
+        const packageVersion =
           cacheParts.length > 3
-            ? codex.plugins?.[`${cacheParts[1]}@${cacheParts[0]}`]
-            : undefined;
-        if (codexPlugin && typeof codexPlugin === "object")
-          exposures.push({
+            ? cacheParts[2]
+            : text(root.plugin?.version) ??
+              text(root.agyPlugin?.manifest.version);
+        const upstreamSkillPath =
+          (locked.sourceType ?? "github") === "github" &&
+          typeof locked.skillPath === "string"
+            ? locked.skillPath
+            : null;
+        const upstreamKey = [
+          source,
+          upstreamSkillPath,
+          revision,
+          locked.computedHash,
+          customization,
+          packageVersion,
+        ].join("|");
+        if (root.plugin) {
+          const latest = marketplaceVersion(root.plugin.key);
+          pluginStatus.push({
             skill_id: id,
-            agent: "codex",
-            scope: "global",
-            path: file,
-            state: codexPlugin.enabled === false ? "off" : "on",
-          });
-        else if (root.plugin)
-          exposures.push({
-            skill_id: id,
-            agent: "claude",
-            scope: root.scope,
-            path: file,
-            state: pluginEnabled(root.plugin.key, root.scope!),
-            plugin: true,
-          });
-        else if (root.agent) {
-          const disabled =
-            root.agent === "codex" &&
-            (codex.skills?.config ?? []).some((c: Row) => {
-              if (typeof c.path !== "string") return false;
-              const configured = c.path.startsWith("~/")
-                ? join(home, c.path.slice(2))
-                : c.path;
-              return (
-                c.enabled === false &&
-                [path, dirname(path), file, dirname(file)].includes(
-                  existsSync(configured)
-                    ? realpathSync(configured)
-                    : configured,
-                )
-              );
-            });
-          const state =
-            root.agent === "claude"
-              ? (claude.skillOverrides?.[skills.get(id)!.name] ?? "on")
-              : disabled
-                ? "off"
-                : "on";
-          exposures.push({
-            skill_id: id,
-            agent: root.agent,
-            scope: root.scope,
-            path: file,
-            state,
+            upstream_key: upstreamKey,
+            state: !latest.version
+              ? "unknown"
+              : latest.version === packageVersion
+                ? "current"
+                : "update",
+            latest_version: latest.version ?? null,
+            basis: latest.version
+              ? `Version listed by the ${latest.market} marketplace${latest.refreshed ? `, refreshed ${latest.refreshed.slice(0, 10)}` : ""}.`
+              : `The ${latest.market} marketplace does not list a version for this plugin.`,
+            checked_at: latest.refreshed ?? now(),
           });
         }
-      } catch (error) {
-        sinkFor(root).push(`${file}: ${error}`);
+        const git = inRepo
+          ? Bun.spawnSync([
+              "git",
+              "-C",
+              tracked!,
+              "log",
+              "-1",
+              "--format=%cI",
+              "--",
+              relative(tracked!, dirname(path)),
+            ])
+          : null;
+        const gitDate =
+          git?.exitCode === 0 ? git.stdout.toString().trim() : "";
+        const modified = statSync(path).mtime;
+        const validModified = modified.getTime() > 86400000;
+        skills.set(id, {
+          id,
+          name: meta.name,
+          description: meta.description,
+          author,
+          author_basis: declaredAuthor
+            ? "declared author"
+            : pluginAuthor
+              ? "plugin manifest"
+              : source
+                ? "repository owner"
+                : author
+                  ? "provider"
+                  : "unknown",
+          source,
+          source_url:
+            provenanceUrl ?? (source ? `https://github.com/${source}` : null),
+          version: text(meta.version ?? meta.metadata?.version),
+          revision,
+          package_version: packageVersion,
+          updated_at:
+            gitDate || (validModified ? modified.toISOString() : ""),
+          updated_basis: gitDate
+            ? "local Git commit (skill directory)"
+            : validModified
+              ? "filesystem modification (SKILL.md)"
+              : "unknown (archive timestamp)",
+          content_hash: digest(raw),
+          installer_hash: text(locked.computedHash),
+          path,
+          origin: managedSync
+            ? "Claude sync"
+            : system
+              ? "Codex system"
+              : root.origin,
+          external: Number(external),
+          available: 1,
+          frontmatter: JSON.stringify(meta),
+          body,
+          customization,
+          customization_basis: customizationBasis,
+          upstream_path: upstreamSkillPath,
+          upstream_key: upstreamKey,
+          folder_hash: filesHash,
+        });
       }
+      // Codex plugins count as installed only when its configuration lists them.
+      const codexPlugin =
+        cacheParts.length > 3
+          ? codex.plugins?.[`${cacheParts[1]}@${cacheParts[0]}`]
+          : undefined;
+      if (codexPlugin && typeof codexPlugin === "object")
+        exposures.push({
+          skill_id: id,
+          agent: "codex",
+          scope: "global",
+          path: file,
+          state: codexPlugin.enabled === false ? "off" : "on",
+        });
+      else if (root.plugin)
+        exposures.push({
+          skill_id: id,
+          agent: "claude",
+          scope: root.scope,
+          path: file,
+          state: pluginEnabled(root.plugin.key, root.scope!),
+          plugin: true,
+        });
+      else if (root.agyPlugin)
+        exposures.push({
+          skill_id: id,
+          agent: "antigravity",
+          scope: root.scope,
+          path: file,
+          state: root.agyPlugin.enabled ? "on" : "off",
+          plugin: true,
+        });
+      else if (root.agent) {
+        const disabled =
+          root.agent === "codex" &&
+          (codex.skills?.config ?? []).some((c: Row) => {
+            if (typeof c.path !== "string") return false;
+            const configured = c.path.startsWith("~/")
+              ? join(home, c.path.slice(2))
+              : c.path;
+            return (
+              c.enabled === false &&
+              [path, dirname(path), file, dirname(file)].includes(
+                existsSync(configured)
+                  ? realpathSync(configured)
+                  : configured,
+              )
+            );
+          });
+        const state =
+          manifestState ??
+          (root.agent === "claude"
+            ? (claude.skillOverrides?.[skills.get(id)!.name] ?? "on")
+            : disabled
+              ? "off"
+              : "on");
+        if (root.agent === "antigravity" && !manifestState)
+          autoAntigravityPaths.add(file);
+        exposures.push({
+          skill_id: id,
+          agent: root.agent,
+          scope: root.scope,
+          path: file,
+          state,
+        });
+      }
+    } catch (error) {
+      sinkFor(root).push(`${file}: ${error}`);
     }
+  };
+  for (const root of roots)
+    for (const file of skillFiles(root.path, sinkFor(root)))
+      ingest(root, file);
+  // Antigravity skills.json manifests register additional directories with include_only/exclude.
+  const manifests: { path: string; base: string; scope: string; lock?: Row; sink: string[] }[] = [
+    {
+      path: join(home, ".gemini/config/skills.json"),
+      base: home,
+      scope: "global",
+      sink: warnings,
+    },
+    ...[...projects.keys()].map((project) => ({
+      path: join(project, ".agents/skills.json"),
+      base: project,
+      scope: project,
+      lock: projectLocks.get(project),
+      sink: projectSink(project),
+    })),
+  ];
+  for (const m of manifests) {
+    const items = scanAntigravityManifest(m.path, m.base, home, m.sink);
+    // Manifest entries are additive: an enabled entry for a path always wins over
+    // another entry that omits or excludes it, and auto-discovered paths stay on.
+    const ordered = [
+      ...items.filter((i) => i.enabled),
+      ...items.filter((i) => !i.enabled),
+    ];
+    for (const item of ordered) {
+      if (!item.enabled && autoAntigravityPaths.has(item.file)) continue;
+      if (item.enabled) autoAntigravityPaths.add(item.file);
+      ingest(
+        {
+          path: item.dir,
+          origin:
+            m.scope === "global" ? "Antigravity manifest" : "project local",
+          agent: "antigravity",
+          scope: m.scope,
+          lock: m.lock,
+        },
+        item.file,
+        item.enabled ? "on" : "off",
+      );
+    }
+  }
   // Project overrides affect observed exposure only in that project; global rows stay global.
   for (const project of projects.keys()) {
     const sink = projectSink(project);
@@ -718,6 +1109,7 @@ export function scanCatalog(
       if (e.agent === "claude")
         e.state = cs[skills.get(e.skill_id)!.name] ?? e.state;
       else if (
+        e.agent === "codex" &&
         (cc.skills?.config ?? []).some(
           (c: Row) =>
             c.enabled === false &&
@@ -862,11 +1254,11 @@ function seedCatalog(db: Database, groupsFile: string | null) {
         find(member)!.id,
       );
   }
-  for (const agent of ["codex", "claude"]) {
+  for (const agent of ["codex", "claude", "antigravity"]) {
     const id = `starter-${agent}`;
     db.query("INSERT INTO profiles VALUES (?,?,?,?,?,?)").run(
       id,
-      `Starter · ${agent === "codex" ? "Codex" : "Claude"}`,
+      `Starter · ${agent === "codex" ? "Codex" : agent === "claude" ? "Claude" : "Antigravity"}`,
       agent,
       "global",
       null,
@@ -932,7 +1324,7 @@ export function saveProfile(db: Database, input: Row) {
   const id = input.id ?? crypto.randomUUID(),
     name = requiredString(input.name, "a profile name");
   if (
-    !["codex", "claude"].includes(input.agent) ||
+    !["codex", "claude", "antigravity"].includes(input.agent) ||
     !["global", "project"].includes(input.scope)
   )
     throw new Error("Choose an agent and scope");
@@ -1010,8 +1402,8 @@ function projectOf(db: Database, project: unknown): string | null {
 // What one agent can see now, globally or in a project. Project settings refine
 // globally exposed local skills there, as an activation plan would.
 export function currentSetup(db: Database, agent: unknown, project: unknown) {
-  if (agent !== "codex" && agent !== "claude")
-    throw new Error("Choose Codex or Claude");
+  if (agent !== "codex" && agent !== "claude" && agent !== "antigravity")
+    throw new Error("Choose Codex, Claude, or Antigravity");
   const place = projectOf(db, project);
   const rows = (
     db.query("SELECT * FROM exposures WHERE agent=?").all(agent) as Row[]
@@ -1067,11 +1459,204 @@ export function currentSetup(db: Database, agent: unknown, project: unknown) {
         )
           entry.state = c.enabled ? "on" : "off";
   }
+  let antigravityManifest: Row | undefined;
+  if (agent === "antigravity") {
+    const homeMeta =
+      (db.query("SELECT value FROM meta WHERE key='home'").get() as Row)
+        ?.value ?? homedir();
+    const libMeta =
+      (db.query("SELECT value FROM meta WHERE key='library'").get() as Row)
+        ?.value ?? "";
+    const base = place ?? homeMeta;
+    const file = join(
+      base,
+      place ? ".agents/skills.json" : ".gemini/config/skills.json",
+    );
+    const parsed = existsSync(file) ? readObject(file, ignore) : {};
+    const entries = Array.isArray(parsed.entries)
+      ? parsed.entries
+          .filter((e: Row) => e && typeof e.path === "string")
+          .map((e: Row) => e.path as string)
+      : [];
+    const resolvedEntries = new Set(
+      entries
+        .map((p) => {
+          const full = resolveManifestPath(p, base, homeMeta);
+          try {
+            return existsSync(full) ? realpathSync(full) : full;
+          } catch {
+            return full;
+          }
+        }),
+    );
+    const autoRoots = [
+      join(homeMeta, ".gemini/config/skills"),
+      join(homeMeta, ".gemini/antigravity/skills"),
+      join(homeMeta, ".agents/skills"),
+      ...(place
+        ? [join(place, ".agents/skills"), join(place, ".agent/skills")]
+        : []),
+    ];
+    let autoCount = 0,
+      manifestCount = 0;
+    for (const entry of result.values()) {
+      if (entry.managed) continue;
+      if (
+        entry.paths.some((p: string) =>
+          autoRoots.some((root) => inside(p, root)),
+        )
+      )
+        autoCount++;
+      else manifestCount++;
+    }
+    const candidateLib =
+      !place && libMeta && existsSync(join(libMeta, ".agents/skills"))
+        ? realpathSync(join(libMeta, ".agents/skills"))
+        : null;
+    antigravityManifest = {
+      file,
+      exists: existsSync(file),
+      entries,
+      suggested_folder:
+        candidateLib && !resolvedEntries.has(candidateLib)
+          ? candidateLib
+          : null,
+      auto_discovered_count: autoCount,
+      manifest_count: manifestCount,
+    };
+  }
   return {
     agent,
     project: place,
     target: resetTargetId(agent, place),
     skills: [...result.values()],
+    ...(antigravityManifest ? { antigravity_manifest: antigravityManifest } : {}),
+  };
+}
+
+// Registers a skill folder in Antigravity's skills.json so the cabinet can toggle
+// individual skills on/off via exclude without moving or removing symlinks.
+export function registerAntigravityManifestFolder(
+  db: Database,
+  input: Row,
+  library: string | null = null,
+  home = homedir(),
+) {
+  const realHome = realpathSync(home);
+  const place = projectOf(db, input.project);
+  const base = place ?? realHome;
+  const manifestFile = join(
+    base,
+    place ? ".agents/skills.json" : ".gemini/config/skills.json",
+  );
+  let folder = requiredString(input.folder, "a skill folder");
+  if (folder.startsWith("~/")) folder = join(realHome, folder.slice(2));
+  else if (!isAbsolute(folder) && place) folder = resolve(place, folder);
+  if (
+    !isAbsolute(folder) ||
+    !existsSync(folder) ||
+    !statSync(folder).isDirectory()
+  )
+    throw new Error(`Skill folder must be an existing directory: ${folder}`);
+  const canonicalFolder = realpathSync(folder);
+  const autoRoots = [
+    join(realHome, ".gemini/config/skills"),
+    join(realHome, ".gemini/antigravity/skills"),
+    join(realHome, ".agents/skills"),
+    ...(place
+      ? [join(place, ".agents/skills"), join(place, ".agent/skills")]
+      : []),
+  ];
+  for (const root of autoRoots) {
+    let resolvedRoot = root;
+    try {
+      if (existsSync(root)) resolvedRoot = realpathSync(root);
+    } catch {}
+    if (canonicalFolder === resolvedRoot)
+      throw new Error(
+        `${folder} is already auto-discovered by Antigravity; skills.json exclude cannot disable auto-discovered folders. Point skills.json at a separate library folder instead.`,
+      );
+  }
+  let existing: Row = {};
+  if (existsSync(manifestFile)) {
+    const stat = lstatSync(manifestFile);
+    if (!stat.isFile())
+      throw new Error(`${manifestFile}: must be a regular host-owned file.`);
+    const parsed = JSON.parse(readFileSync(manifestFile, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      throw new Error(`${manifestFile}: must contain a JSON object.`);
+    existing = parsed;
+  }
+  const entries = Array.isArray(existing.entries) ? [...existing.entries] : [];
+  if (existing.entries !== undefined && !Array.isArray(existing.entries))
+    throw new Error(`${manifestFile}: entries must be an array.`);
+  for (const e of entries) {
+    if (!e || typeof e.path !== "string") continue;
+    const resolved = resolveManifestPath(e.path, base, realHome);
+    try {
+      if (existsSync(resolved) && realpathSync(resolved) === canonicalFolder)
+        throw new Error(
+          `${e.path} is already registered in ${manifestFile.replace(realHome, "~")}.`,
+        );
+    } catch (error: any) {
+      if (error.message?.includes("already registered")) throw error;
+    }
+  }
+  const entryPath = place && inside(canonicalFolder, place)
+    ? relative(place, canonicalFolder)
+    : inside(canonicalFolder, realHome)
+      ? "~/" + relative(realHome, canonicalFolder)
+      : canonicalFolder;
+  const folderChildren = readdirSync(canonicalFolder, { withFileTypes: true })
+    .filter((child) => {
+      if (child.name.startsWith(".")) return false;
+      const dir = join(canonicalFolder, child.name);
+      return (
+        (child.isDirectory() ||
+          (child.isSymbolicLink() &&
+            existsSync(dir) &&
+            statSync(dir).isDirectory())) &&
+        existsSync(join(dir, "SKILL.md"))
+      );
+    })
+    .map((child) => child.name)
+    .sort();
+  if (!folderChildren.length)
+    throw new Error(`No skills (*/SKILL.md) were found in ${folder}.`);
+  const nextEntry: Row = { path: entryPath };
+  if (input.exclude_all === true) nextEntry.exclude = folderChildren;
+  const updated = { ...existing, entries: [...entries, nextEntry] };
+  const content = JSON.stringify(updated, null, 2) + "\n";
+  const review = prepareEdit({
+    path: manifestFile,
+    base: realpathSync(base),
+    name: `Register ${entryPath} in ${manifestFile.replace(realHome, "~")}`,
+    agent: "antigravity",
+    scope: place ? "project" : "global",
+    content,
+    mode: 0o600,
+  });
+  const result = applyPrepared(db, review);
+  scanCatalog(db, library, home);
+  // Report auto-discovered links that resolve into this newly registered folder
+  // so the user knows which symlinks still keep those skills on.
+  const overlapping = (
+    db
+      .query("SELECT e.path, s.path AS canonical FROM exposures e JOIN skills s ON s.id=e.skill_id WHERE e.agent='antigravity'")
+      .all() as Row[]
+  )
+    .filter(
+      (r) =>
+        inside(r.canonical, canonicalFolder) &&
+        autoRoots.some((root) => inside(r.path, root)),
+    )
+    .map((r) => r.path as string);
+  return {
+    ...result,
+    manifest_file: manifestFile,
+    entry_path: entryPath,
+    skills_found: folderChildren.length,
+    overlapping_auto_paths: [...new Set(overlapping)].sort(),
   };
 }
 
@@ -1142,13 +1727,16 @@ export function saveGroup(db: Database, input: Row) {
 const AGENT_NAMES: Record<string, string> = {
   claude: "Claude Code",
   codex: "Codex",
+  antigravity: "Antigravity",
 };
 // A reset target turns every exposed local skill off for one agent and place.
 export const resetTargetId = (agent: string, project: string | null) =>
   `reset:${agent}:${project ? "project:" + project : "global"}`;
 
 function resolveTarget(db: Database, id: string): Row {
-  const reset = id.match(/^reset:(codex|claude):(?:global|project:(\/.+))$/);
+  const reset = id.match(
+    /^reset:(codex|claude|antigravity):(?:global|project:(\/.+))$/,
+  );
   if (!reset) return db.query("SELECT * FROM profiles WHERE id=?").get(id) as Row;
   const project = reset[2] ?? null;
   if (
@@ -1177,7 +1765,13 @@ export function activationPlan(db: Database, profileId: string) {
   const base = profile.scope === "global" ? home : profile.project_path;
   const directory = join(
     base,
-    profile.agent === "codex" ? ".agents/skills" : ".claude/skills",
+    profile.agent === "codex"
+      ? ".agents/skills"
+      : profile.agent === "antigravity"
+        ? profile.scope === "global"
+          ? ".gemini/config/skills"
+          : ".agents/skills"
+        : ".claude/skills",
   );
   const skills = db
     .query("SELECT * FROM skills WHERE external=0")
@@ -1208,9 +1802,13 @@ export function activationPlan(db: Database, profileId: string) {
     base,
     profile.agent === "codex"
       ? ".codex/config.toml"
-      : profile.scope === "project"
-        ? ".claude/settings.local.json"
-        : ".claude/settings.json",
+      : profile.agent === "antigravity"
+        ? profile.scope === "global"
+          ? ".gemini/config/skills.json"
+          : ".agents/skills.json"
+        : profile.scope === "project"
+          ? ".claude/settings.local.json"
+          : ".claude/settings.json",
   );
   for (const s of allSelected) {
     if (!s.available || !existsSync(s.path))
@@ -1226,7 +1824,11 @@ export function activationPlan(db: Database, profileId: string) {
       ["synced", "anthropic-skills"].includes(s.name.toLowerCase())
     )
       blockers.push(`${s.name}: cannot create a portable local skill link.`);
-    if (s.origin === "tracked OpenCode" || s.origin === "tracked Codex")
+    if (
+      s.origin === "tracked OpenCode" ||
+      s.origin === "tracked Codex" ||
+      s.origin === "tracked Antigravity"
+    )
       warnings.push(
         `${s.name}: check agent-specific tools and instructions before sharing.`,
       );
@@ -1240,6 +1842,24 @@ export function activationPlan(db: Database, profileId: string) {
     profile.agent === "claude"
       ? (readObject(settingsFile, warnings).skillOverrides ?? {})
       : {};
+  const manifestItems =
+    profile.agent === "antigravity"
+      ? scanAntigravityManifest(settingsFile, base, home, warnings).filter(
+          (item) => item.entryIndex !== null,
+        )
+      : [];
+  const autoAntigravityRoots =
+    profile.agent === "antigravity"
+      ? [
+          join(home, ".gemini/config/skills"),
+          join(home, ".gemini/antigravity/skills"),
+          join(home, ".agents/skills"),
+          ...(profile.scope === "project"
+            ? [join(base, ".agents/skills"), join(base, ".agent/skills")]
+            : []),
+        ]
+      : [];
+  const unmanagedAutoOff: string[] = [];
   if (!Array.isArray(configured))
     blockers.push("Codex skills.config must be an array of tables.");
   if (profile.agent === "claude") {
@@ -1286,6 +1906,30 @@ export function activationPlan(db: Database, profileId: string) {
         }
       for (const path of new Set(paths))
         settings.push({ path, enabled: wanted });
+    } else if (profile.agent === "antigravity") {
+      const matchingEntries = manifestItems.filter((item) => {
+        try {
+          return existsSync(item.file) && realpathSync(item.file) === s.path;
+        } catch {
+          return false;
+        }
+      });
+      for (const match of matchingEntries)
+        if (match.enabled !== wanted)
+          settings.push({
+            name: s.name,
+            item: match.item,
+            entry_path: match.entryPath,
+            entry_index: match.entryIndex,
+            enabled: wanted,
+          });
+      if (
+        !wanted &&
+        observed.some((e) =>
+          autoAntigravityRoots.some((root) => inside(e.path, root)),
+        )
+      )
+        unmanagedAutoOff.push(s.name);
     } else {
       // A selected skill keeps a reduced listing mode; deselection always turns it off.
       const current = overrides[s.name];
@@ -1295,6 +1939,21 @@ export function activationPlan(db: Database, profileId: string) {
         state: !wanted ? "off" : (modes.get(s.id) ?? (listed ? current : "on")),
       });
     }
+  }
+  if (profile.agent === "antigravity" && unmanagedAutoOff.length) {
+    const names = [...new Set(unmanagedAutoOff)].sort();
+    const sample =
+      names.length > 6
+        ? `${names.slice(0, 6).join(", ")} (+${names.length - 6} more)`
+        : names.join(", ");
+    if (profile.reset)
+      blockers.push(
+        `Antigravity has no settings flag to disable auto-discovered skills without moving or removing their folders (${names.length} skill${names.length === 1 ? "" : "s"}: ${sample}). Manage those folders manually, or register a shared folder through skills.json to toggle skills with exclude.`,
+      );
+    else
+      warnings.push(
+        `Antigravity has no settings flag to disable auto-discovered skills; ${names.length} unselected skill${names.length === 1 ? "" : "s"} in auto-discovered folders stay on (${sample}).`,
+      );
   }
   for (const r of db
     .query("SELECT * FROM relationships WHERE kind='requires'")
@@ -1312,7 +1971,31 @@ export function activationPlan(db: Database, profileId: string) {
           `[[skills.config]]\npath = ${JSON.stringify(s.path)}\nenabled = ${s.enabled}`,
       )
       .join("\n\n");
-  else
+  else if (profile.agent === "antigravity") {
+    if (!settings.length) fragment = "";
+    else {
+      const current = readObject(settingsFile, []);
+      const previewEntries = Array.isArray(current.entries)
+        ? structuredClone(current.entries)
+        : [];
+      for (const s of settings) {
+        const entry = previewEntries[s.entry_index];
+        if (!entry) continue;
+        if (Array.isArray(entry.include_only)) {
+          const next = entry.include_only.filter((x: unknown) => x !== s.item);
+          if (s.enabled) next.push(s.item);
+          entry.include_only = next;
+        } else {
+          const cur = Array.isArray(entry.exclude) ? entry.exclude : [];
+          const next = cur.filter((x: unknown) => x !== s.item);
+          if (!s.enabled) next.push(s.item);
+          if (next.length) entry.exclude = next;
+          else delete entry.exclude;
+        }
+      }
+      fragment = JSON.stringify({ entries: previewEntries }, null, 2);
+    }
+  } else
     fragment = JSON.stringify(
       {
         skillOverrides: Object.fromEntries(
@@ -1343,9 +2026,16 @@ export function activationPlan(db: Database, profileId: string) {
       profile.scope === "project"
         ? "Project settings can refine globally exposed local skills. Trust and agent configuration precedence still apply."
         : "Global selections apply across projects unless project settings override them.",
-      profile.agent === "codex"
-        ? "Restart Codex after changing its configuration."
-        : "Check /skills in a fresh Claude session after applying reviewed changes.",
+      ...(profile.agent === "antigravity"
+        ? [
+            "Antigravity toggles skills via skills.json entries only; skills in auto-discovered folders (~/.gemini/config/skills, ~/.agents/skills, .agents/skills) stay active while present on disk.",
+            "Run /skills reload in Antigravity CLI, or start a new Antigravity session, to load changes.",
+          ]
+        : [
+            profile.agent === "codex"
+              ? "Restart Codex after changing its configuration."
+              : "Check /skills in a fresh Claude session after applying reviewed changes.",
+          ]),
     ],
   };
 }
@@ -1581,6 +2271,10 @@ export function createHandler(
         if (url.pathname === "/api/config")
           return json(
             saveConfig(db, realpathSync(home), repo, input),
+          );
+        if (url.pathname === "/api/antigravity/manifest-folder")
+          return json(
+            registerAntigravityManifestFolder(db, input, library, home),
           );
         if (url.pathname === "/api/group") return json(saveGroup(db, input));
         if (url.pathname === "/api/relationship") {

@@ -91,6 +91,8 @@ function parents(base: string, path: string) {
 }
 
 function settingsChange(plan: Plan) {
+  const agent = plan.profile.agent;
+  if (agent === "antigravity" && !plan.settings.length) return null;
   const before = snapshot(plan.settings_file);
   if (before.kind !== "absent" && before.kind !== "file")
     throw new Error(
@@ -100,7 +102,7 @@ function settingsChange(plan: Plan) {
     before.kind === "file"
       ? Buffer.from(before.content, "base64").toString("utf8")
       : "";
-  const codex = plan.profile.agent === "codex";
+  const codex = agent === "codex";
   const parsed = raw.trim()
     ? codex
       ? Bun.TOML.parse(raw)
@@ -144,6 +146,29 @@ function settingsChange(plan: Plan) {
     }
     if (plan.settings.length) merged.skills.config = entries;
     else return null;
+  } else if (agent === "antigravity") {
+    if (!Array.isArray(merged.entries))
+      throw new Error("Antigravity skills.json must contain an entries array.");
+    for (const setting of plan.settings) {
+      const entry = merged.entries[setting.entry_index];
+      if (!entry || typeof entry !== "object" || entry.path !== setting.entry_path)
+        throw new Error(
+          `Antigravity skills.json entry for ${setting.entry_path} changed; preview again.`,
+        );
+      if (Array.isArray(entry.include_only)) {
+        const next = entry.include_only.filter(
+          (item: unknown) => item !== setting.item,
+        );
+        if (setting.enabled) next.push(setting.item);
+        entry.include_only = next;
+      } else {
+        const current = Array.isArray(entry.exclude) ? entry.exclude : [];
+        const next = current.filter((item: unknown) => item !== setting.item);
+        if (!setting.enabled) next.push(setting.item);
+        if (next.length) entry.exclude = next;
+        else delete entry.exclude;
+      }
+    }
   } else {
     if (
       merged.skillOverrides !== undefined &&
@@ -198,9 +223,13 @@ export function prepareChanges(
       throw new Error(
         "The selected home or project must be an existing canonical directory. Recreate the profile using its resolved path.",
       );
-    guard.push(...parents(base, plan.settings_file));
     const setting = settingsChange(plan);
-    if (setting) changes.push(setting);
+    if (setting) {
+      guard.push(...parents(base, plan.settings_file));
+      changes.push(setting);
+    } else if (plan.profile.agent !== "antigravity") {
+      guard.push(...parents(base, plan.settings_file));
+    }
     for (const link of plan.links) {
       guard.push(...parents(base, link.target));
       const before = snapshot(link.target);

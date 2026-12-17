@@ -7,7 +7,11 @@ const esc = (value) =>
         c
       ],
   );
-const AGENTS = { claude: "Claude Code", codex: "Codex" };
+const AGENTS = {
+  claude: "Claude Code",
+  codex: "Codex",
+  antigravity: "Antigravity",
+};
 const CUSTOMIZATION = {
   custom: "Custom",
   modified: "Modified",
@@ -413,12 +417,35 @@ function renderOverview() {
         .map((p) => `<button data-preview="${esc(p.id)}">${esc(p.name)}</button>`)
         .join("")}</span></div>`,
     );
+  if (agent === "antigravity" && setup.antigravity_manifest) {
+    const m = setup.antigravity_manifest;
+    if (m.auto_discovered_count > 0 || m.suggested_folder) {
+      const detail =
+        m.auto_discovered_count > 0
+          ? `${plural(m.auto_discovered_count, "skill")} come from auto-discovered folders that Antigravity cannot disable via settings. Register a library folder in ${tilde(m.file)} to toggle skills with exclude.`
+          : `Register ${tilde(m.suggested_folder)} in ${tilde(m.file)} to toggle skills on and off without creating symlinks.`;
+      notices.push(
+        `<div class="callout"><span>${esc(detail)}</span><button id="open-manifest-dialog">Register folder in skills.json…</button></div>`,
+      );
+    }
+  }
   if (state.warnings.length)
     notices.push(
       `<div class="callout warn"><span>The last scan reported ${plural(state.warnings.length, "warning")}; details are in the browser console.</span></div>`,
     );
   $("#setup-notice").innerHTML = notices.join("");
   bindRunButtons($("#setup-notice"));
+  if ($("#open-manifest-dialog"))
+    $("#open-manifest-dialog").onclick = () => {
+      const m = setup.antigravity_manifest;
+      const form = $("#manifest-form");
+      clearFormError(form);
+      form.reset();
+      $("#manifest-dialog-note").textContent =
+        `Adds an entries item to ${tilde(m.file)} for ${targetLabel(agent, place)}.`;
+      form.elements.folder.value = m.suggested_folder ? tilde(m.suggested_folder) : "";
+      $("#manifest-dialog").showModal();
+    };
 
   const row = (r) =>
     skillRow(r.s, {
@@ -435,7 +462,7 @@ function renderOverview() {
   $("#setup-lists").innerHTML = `
     <section class="setup-group" id="setup-on"><h3>On · ${on.length}</h3>${list(on, "No local skills are on here.")}</section>
     <details class="setup-group" id="setup-off"><summary><h3>Turned off · ${off.length}</h3></summary>${list(off, "Nothing is turned off.")}</details>
-    <details class="setup-group" id="setup-managed"><summary><h3>From plugins and providers · ${managed.length}</h3></summary><p class="muted">Plugins, synced, and bundled skills. Their provider controls them (Claude Code's /plugin, or Codex's plugin settings), so profiles and resets leave them alone.</p>${list(managed, "None.")}</details>`;
+    <details class="setup-group" id="setup-managed"><summary><h3>From plugins and providers · ${managed.length}</h3></summary><p class="muted">Plugins, synced, and bundled skills. Their provider controls them (Claude Code's /plugin, Codex's plugin settings, or Antigravity's config.json), so profiles and resets leave them alone.</p>${list(managed, "None.")}</details>`;
   bindRows($("#setup-lists"));
 }
 function bindRunButtons(root) {
@@ -499,6 +526,23 @@ $("#reset-form").onsubmit = guard(async (event) => {
   $("#reset-dialog").close();
   await previewTarget(setup.target);
 });
+$("#manifest-form").onsubmit = guard(async (event) => {
+  const data = Object.fromEntries(new FormData(event.target));
+  const result = await api("/api/antigravity/manifest-folder", {
+    folder: data.folder,
+    project: place === "global" ? null : place,
+    exclude_all: Boolean(data.exclude_all),
+  });
+  $("#manifest-dialog").close();
+  configs = null;
+  await load();
+  const overlap = result.overlapping_auto_paths?.length
+    ? ` ${plural(result.overlapping_auto_paths.length, "auto-discovered link")} still keep overlapping skills on until moved or removed.`
+    : "";
+  toast(
+    `Registered ${result.entry_path} (${plural(result.skills_found, "skill")}) in ${tilde(result.manifest_file)}.${overlap} Undo is in History.`,
+  );
+});
 
 // ---- Library ----
 
@@ -524,6 +568,7 @@ function libraryRows() {
     switch (show) {
       case "claude":
       case "codex":
+      case "antigravity":
         return rows.some((e) => e.agent === show);
       case "none":
         return !rows.length;
@@ -879,12 +924,20 @@ async function previewTarget(id) {
   $("#apply-plan").textContent = plan.profile.reset ? "Turn all off" : "Apply profile";
   $("#apply-plan").disabled = !!plan.blockers.length || !plan.change_count;
   $("#plan-title").textContent = plan.profile.name;
+  const planSummary =
+    plan.profile.agent === "antigravity"
+      ? plan.profile.reset
+        ? `Excludes ${plural(offCount, "skills.json skill")} for ${esc(targetLabel(plan.profile.agent, profilePlace(plan.profile)))}.`
+        : `Adds ${plural(plan.links.length, "skill link")} and updates ${plural(plan.settings.length, "skills.json entry")} for ${esc(targetLabel(plan.profile.agent, profilePlace(plan.profile)))}.`
+      : plan.profile.reset
+        ? `Sets all ${plural(offCount, "local skill")} for ${esc(targetLabel(plan.profile.agent, profilePlace(plan.profile)))} to off.`
+        : `Turns on ${plural(onCount, "skill")} and turns off ${plural(offCount, "other local skill")} for ${esc(targetLabel(plan.profile.agent, profilePlace(plan.profile)))}.`;
   $("#plan-content").innerHTML = `<div class="plan-message">${plan.blockers.length ? "Blocked · resolve the items below" : plan.change_count ? `${plural(plan.change_count, "file change")} ready` : "Already matches the files on disk"} · ${plural(plan.links.length, "new link")}</div>
-    <p class="muted">${plan.profile.reset ? `Sets all ${plural(offCount, "local skill")} for ${esc(targetLabel(plan.profile.agent, profilePlace(plan.profile)))} to off.` : `Turns on ${plural(onCount, "skill")} and turns off ${plural(offCount, "other local skill")} for ${esc(targetLabel(plan.profile.agent, profilePlace(plan.profile)))}.`} Backups stay in this cabinet for Undo.</p>
+    <p class="muted">${planSummary} Backups stay in this cabinet for Undo.</p>
     ${plan.blockers.map((b) => `<p class="plan-message blocker">${esc(b)}</p>`).join("")}
     ${plan.warnings.map((w) => `<p class="plan-message warning">${esc(w)}</p>`).join("")}
     ${plan.links.length ? `<h3>New skill links</h3><div class="plan-links">${plan.links.map((l) => `<div><code>${esc(tilde(l.target))}</code><span>↳ ${esc(tilde(l.source))}</span></div>`).join("")}</div>` : ""}
-    <h3>Settings change</h3><p class="muted"><code>${esc(tilde(plan.settings_file))}</code></p><pre>${esc(plan.fragment || "No settings changes.")}</pre>
+    <h3>Settings change</h3><p class="muted"><code>${esc(tilde(plan.settings_file))}</code></p><pre>${esc(plan.fragment || (plan.profile.agent === "antigravity" ? "No skills.json changes." : "No settings changes."))}</pre>
     <details><summary>Notes</summary><ul>${plan.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></details>`;
   if (!$("#plan-dialog").open) $("#plan-dialog").showModal();
 }
@@ -905,7 +958,7 @@ $("#apply-plan").onclick = async () => {
     button.textContent = result.status === "applied" ? "Applied" : "Already matches";
     $("#apply-result").textContent =
       result.status === "applied"
-        ? `Done. ${plan.profile.agent === "codex" ? "Restart Codex" : "Start a new Claude Code session"} to load the change. Undo is on the Installed tab and in History.`
+        ? `Done. ${plan.profile.agent === "codex" ? "Restart Codex" : plan.profile.agent === "antigravity" ? "Run /skills reload or start a new Antigravity session" : "Start a new Claude Code session"} to load the change. Undo is on the Installed tab and in History.`
         : result.message;
     $("#apply-result").hidden = false;
     await load();
@@ -947,8 +1000,32 @@ async function loadConfigs(force = false) {
     })
     .join("");
   const location = configs.locations.find((l) => l.id === configPlace);
+  const budget = location.antigravity_rules_budget;
+  const budgetEl = $("#config-budget");
+  if (budget?.files?.length) {
+    const note =
+      budget.status === "over"
+        ? "Over Antigravity's 20,000-token rules budget; over-budget rules demote to path pointers."
+        : budget.status === "near"
+          ? "Approaching Antigravity's 20,000-token always-on rules budget."
+          : "Estimated always-on Antigravity rules (chars ÷ 4, after 24 KB per-file cap).";
+    budgetEl.className = `rules-budget ${budget.status}`;
+    budgetEl.hidden = false;
+    budgetEl.innerHTML = `<div class="budget-head"><strong>Antigravity rules budget</strong><span>≈${budget.tokens.toLocaleString()} / ${budget.budget.toLocaleString()} (${budget.percent}%)</span></div>
+      <progress class="budget-bar" value="${Math.min(budget.tokens, budget.budget)}" max="${budget.budget}"></progress>
+      <small class="muted">${esc(note)}</small>
+      <details><summary>${plural(budget.files.length, "always-on rule")}</summary><ul>${budget.files
+        .map(
+          (r) =>
+            `<li><code>${esc(tilde(r.path))}</code> <span>≈${r.tokens.toLocaleString()}${r.truncated ? " · 24 KB cap" : ""}${location.id !== "global" && r.scope === "global" ? " · global" : ""}</span></li>`,
+        )
+        .join("")}</ul></details>`;
+  } else {
+    budgetEl.hidden = true;
+    budgetEl.innerHTML = "";
+  }
   const item = (f) =>
-    `<button class="config-item${f.exists ? "" : " missing"}" data-config="${esc(f.path)}" ${configDoc?.path === f.path ? 'aria-current="true"' : ""}><strong>${esc(f.name)}</strong><small>${esc(f.role)} · ${esc(tilde(f.path))}</small>${f.readers.map((r) => `<span class="reader ${r.status}" title="${esc(r.note)}">${esc(AGENTS[r.agent])} · ${r.status === "read" ? "reads" : r.status === "imported" ? "imports" : "ignores"}</span>`).join("")}</button>`;
+    `<button class="config-item${f.exists ? "" : " missing"}" data-config="${esc(f.path)}" ${configDoc?.path === f.path ? 'aria-current="true"' : ""}><strong>${esc(f.name)}</strong><small>${esc(f.role)} · ${esc(tilde(f.path))}</small>${f.readonly ? '<span class="reader">read-only</span>' : ""}${f.readers.map((r) => `<span class="reader ${r.status}" title="${esc(r.note)}">${esc(AGENTS[r.agent])} · ${r.status === "read" ? "reads" : r.status === "imported" ? "imports" : "ignores"}</span>`).join("")}</button>`;
   const existing = location.files.filter((f) => f.exists),
     missing = location.files.filter((f) => !f.exists);
   $("#config-list").innerHTML =
@@ -963,7 +1040,8 @@ $("#config-place").onchange = guard(async (event) => {
   configPlace = event.target.value;
   await loadConfigs();
 });
-const configDirty = () => configDoc && $("#config-text") && $("#config-text").value !== configDoc.content;
+const configDirty = () =>
+  configDoc && !configDoc.readonly && $("#config-text") && $("#config-text").value !== configDoc.content;
 async function openConfig(path, force = false) {
   if (!force && configDirty() && !confirm("Discard unsaved edits to this file?")) return;
   configDoc = await api("/api/config?path=" + encodeURIComponent(path));
@@ -973,14 +1051,15 @@ async function openConfig(path, force = false) {
     <div class="section-label">${esc(f.role)}</div>
     <h3>${esc(tilde(f.path))}</h3>
     <ul>${f.readers.map((r) => `<li><span class="reader ${r.status}">${esc(AGENTS[r.agent])} · ${r.status === "read" ? "reads" : r.status === "imported" ? "imports" : "ignores"}</span> ${esc(r.note)}</li>`).join("")}
+      ${f.readonly ? "<li>Read-only in Skill cabinet: env variables, headers, and token-like values are redacted before leaving the server. Edit this file directly in your editor.</li>" : ""}
       ${f.tracked ? `<li>Saved in the library repository at <code>${esc(f.tracked)}</code>${f.link ? " (through a link)" : ""}. Commit to keep the change.</li>` : f.link ? `<li>A link to <code>${esc(tilde(f.real))}</code>; saving writes there.</li>` : ""}
-      ${f.exists ? `<li>${(f.size / 1024).toFixed(1)} KiB · modified ${esc(date(f.modified))}</li>` : "<li>This file does not exist yet. Saving creates it.</li>"}
+      ${f.exists ? `<li>${(f.size / 1024).toFixed(1)} KiB · modified ${esc(date(f.modified))}</li>` : f.readonly ? "<li>This file does not exist yet.</li>" : "<li>This file does not exist yet. Saving creates it.</li>"}
       ${f.imports.map((i) => `<li>Imports <code>@${esc(i.raw)}</code> ${i.exists ? (known.has(i.path) ? `<button class="link-button" data-config="${esc(i.path)}">open</button>` : "") : '<span class="muted">· file not found</span>'}</li>`).join("")}
     </ul>
     <label class="sr-only" for="config-text">Contents of ${esc(f.name)}</label>
-    <textarea id="config-text" spellcheck="false">${esc(f.content)}</textarea>
+    <textarea id="config-text" spellcheck="false" ${f.readonly ? "readonly" : ""}>${esc(f.content)}</textarea>
     <p id="config-error" class="form-error" role="alert" hidden></p>
-    <div class="toolbar"><button id="config-save" class="primary" disabled>${f.exists ? "Save" : "Create file"}</button><button id="config-revert" disabled>Revert</button><span class="muted">${f.format === "markdown" ? "Markdown" : f.format.toUpperCase() + " is checked before saving"} · ⌘S saves</span></div>`;
+    ${f.readonly ? '<div class="toolbar"><span class="muted">Read-only · secrets redacted</span></div>' : `<div class="toolbar"><button id="config-save" class="primary" disabled>${f.exists ? "Save" : "Create file"}</button><button id="config-revert" disabled>Revert</button><span class="muted">${f.format === "markdown" ? "Markdown" : f.format.toUpperCase() + " is checked before saving"} · ⌘S saves</span></div>`}`;
   for (const b of $("#config-editor").querySelectorAll("[data-config]"))
     b.onclick = guard(async () => {
       const target = configs.locations.find((l) => l.files.some((x) => x.path === b.dataset.config));
@@ -988,35 +1067,37 @@ async function openConfig(path, force = false) {
       await openConfig(b.dataset.config);
       await loadConfigs();
     });
-  const text = $("#config-text");
-  text.oninput = () => {
-    $("#config-save").disabled = $("#config-revert").disabled = !configDirty() && f.exists;
-    $("#config-error").hidden = true;
-  };
-  text.onkeydown = (event) => {
-    if ((event.metaKey || event.ctrlKey) && event.key === "s") {
-      event.preventDefault();
-      $("#config-save").click();
-    }
-  };
-  $("#config-save").disabled = f.exists;
-  $("#config-revert").onclick = () => {
-    text.value = f.content;
-    text.oninput();
-  };
-  $("#config-save").onclick = guard(async () => {
-    try {
-      await api("/api/config", { path: f.path, content: text.value, base_hash: f.hash });
-    } catch (error) {
-      $("#config-error").textContent = error.message;
-      $("#config-error").hidden = false;
-      return;
-    }
-    await fetchCatalog();
-    await loadConfigs(true);
-    await openConfig(f.path, true);
-    toast(`Saved ${f.name}. Undo is in History. Start a new agent session to load it.`);
-  });
+  if (!f.readonly) {
+    const text = $("#config-text");
+    text.oninput = () => {
+      $("#config-save").disabled = $("#config-revert").disabled = !configDirty() && f.exists;
+      $("#config-error").hidden = true;
+    };
+    text.onkeydown = (event) => {
+      if ((event.metaKey || event.ctrlKey) && event.key === "s") {
+        event.preventDefault();
+        $("#config-save").click();
+      }
+    };
+    $("#config-save").disabled = f.exists;
+    $("#config-revert").onclick = () => {
+      text.value = f.content;
+      text.oninput();
+    };
+    $("#config-save").onclick = guard(async () => {
+      try {
+        await api("/api/config", { path: f.path, content: text.value, base_hash: f.hash });
+      } catch (error) {
+        $("#config-error").textContent = error.message;
+        $("#config-error").hidden = false;
+        return;
+      }
+      await fetchCatalog();
+      await loadConfigs(true);
+      await openConfig(f.path, true);
+      toast(`Saved ${f.name}. Undo is in History. Start a new agent session to load it.`);
+    });
+  }
   await loadConfigs();
 }
 
