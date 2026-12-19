@@ -2333,8 +2333,92 @@ export function createHandler(
   };
 }
 
+export type CliOptionSpec = {
+  flag: string;
+  env: string | null;
+  arg?: string;
+  defaultValue: string;
+  description: string;
+};
+
+export const CLI_OPTIONS: readonly CliOptionSpec[] = [
+  {
+    flag: "--library",
+    env: "SKILL_CABINET_LIBRARY",
+    arg: "DIR",
+    defaultValue: "",
+    description: "Tracked skill library checkout (e.g. .agents/skills, skills-lock.json).",
+  },
+  {
+    flag: "--db",
+    env: "SKILL_CABINET_DB",
+    arg: "FILE",
+    defaultValue: "~/.local/state/skill-cabinet/catalog.sqlite3",
+    description: "Catalog SQLite database path.",
+  },
+  {
+    flag: "--port",
+    env: "SKILL_CABINET_PORT",
+    arg: "N",
+    defaultValue: "4317",
+    description: "Loopback HTTP port (127.0.0.1 only).",
+  },
+  {
+    flag: "--allow-origin",
+    env: "SKILL_CABINET_ORIGIN",
+    arg: "URL",
+    defaultValue: "",
+    description: "One exact HTTPS origin forwarded by a private proxy.",
+  },
+  {
+    flag: "--groups",
+    env: "SKILL_CABINET_GROUPS",
+    arg: "FILE",
+    defaultValue: "examples/groups.json",
+    description: "Starter groups/profiles JSON file, or 'none'.",
+  },
+  {
+    flag: "--later",
+    env: "SKILL_CABINET_LATER",
+    defaultValue: "off",
+    description: "Enable the Later consideration inbox page and routes (=1).",
+  },
+  {
+    flag: "--home",
+    env: null,
+    arg: "DIR",
+    defaultValue: "homedir()",
+    description: "Home folder to scan (for tests and fixtures).",
+  },
+  {
+    flag: "--profile",
+    env: null,
+    arg: "ID",
+    defaultValue: "starter-claude",
+    description: "Profile ID for the 'plan' subcommand.",
+  },
+];
+
+export function formatCliHelp() {
+  const lines = [
+    "Usage: bun cabinet/catalog.ts [serve|scan|updates|plan] [options]",
+    "",
+    "Options (CLI flags override SKILL_CABINET_* environment variables):",
+    ...CLI_OPTIONS.map((o) => {
+      const left = o.arg ? `${o.flag} ${o.arg}` : o.flag;
+      const env = o.env ? ` [${o.env}]` : "";
+      return `  ${left.padEnd(22)} ${o.description}${env} (default: ${o.defaultValue || "none"})`;
+    }),
+  ];
+  return lines.join("\n");
+}
+
 if (import.meta.main) {
   const args = process.argv.slice(2);
+  if (args.includes("--help") || args.includes("-h")) {
+    console.log(formatCliHelp());
+    process.exit(0);
+  }
   // A flag wins over its SKILL_CABINET_* environment variable.
   const option = (key: string, env: string | null, fallback: string) => {
     const i = args.indexOf(key);

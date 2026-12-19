@@ -1,4 +1,4 @@
-.PHONY: test cabinet cabinet-serve cabinet-build cabinet-rebuild cabinet-context-cost context-stack context-stack-page context-stack-test context-stack-snapshot context-stack-diff publish-check
+.PHONY: test check cabinet cabinet-serve cabinet-build cabinet-rebuild cabinet-context-cost context-stack context-stack-page context-stack-test context-stack-snapshot context-stack-diff publish-check
 
 # The cabinet and the context stack share one state folder. Set
 # SKILL_CABINET_LIBRARY, SKILL_CABINET_ORIGIN, or SKILL_CABINET_LATER=1 in the
@@ -10,10 +10,13 @@ CABINET_ARGS ?=
 CONTEXT_STACK_PORT ?= 4331
 CONTEXT_STACK_CWD ?= $(CURDIR)
 
-# Run both suites: the cabinet's Bun tests and the context stack's Python tests.
+# Run both suites: the cabinet's Bun tests (including architectural invariants) and the context stack's Python tests.
 test:
-	bun test cabinet/catalog.test.ts cabinet/later.test.ts
+	bun test cabinet/catalog.test.ts cabinet/later.test.ts cabinet/invariants.test.ts
 	python3 -B context-stack/test_context_stack.py
+
+# Full verification gate: tests, architectural invariants, and publish-check.
+check: test publish-check
 
 # Rescan, then serve the cabinet at http://127.0.0.1:$(CABINET_PORT).
 cabinet-serve:

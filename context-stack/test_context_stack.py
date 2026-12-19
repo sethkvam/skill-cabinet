@@ -5,8 +5,11 @@ Run:  python3 -B context-stack/test_context_stack.py
 """
 import contextlib
 import io
+import ast
+import http.client
 import json
 import os
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -15,7 +18,8 @@ import time
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 import context_stack as cs  # noqa: E402
 
 SECRET = "sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
@@ -608,6 +612,78 @@ class CabinetTests(unittest.TestCase):
             row = next(r for r in json.loads(cli("skills-cost", *where, "--json")[1])["skills"] if (r["agent"], r["name"]) == ("codex", "shared-skill"))
             self.assertEqual((row["state"], row["visibility"], row["listed"]), ("advertised", "off", False))
             self.assertEqual(db.read_bytes(), before, "the cabinet database is only read")
+
+    def test_invariants_hook_py39_no_network_readonly_and_accounting(self):
+        # 1. capture_hook.py must stay syntactically compatible with Python 3.9 (macOS system python).
+        hook_src = (HERE / "capture_hook.py").read_text()
+        ast.parse(hook_src, filename="capture_hook.py", feature_version=(3, 9))
+
+        # 2. Neither Python module may import outbound network or LLM client libraries.
+        forbidden = {"urllib.request", "http.client", "requests", "httpx", "aiohttp", "openai", "anthropic"}
+        for name in ("context_stack.py", "capture_hook.py"):
+            tree = ast.parse((HERE / name).read_text(), filename=name)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        self.assertNotIn(alias.name, forbidden, f"{name} must not import {alias.name}")
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    self.assertNotIn(node.module, forbidden, f"{name} must not import from {node.module}")
+
+        # 3. Server binds strictly to 127.0.0.1 and cabinet SQLite opens strictly read-only.
+        cs_src = (HERE / "context_stack.py").read_text()
+        self.assertIn('ThreadingHTTPServer(("127.0.0.1"', cs_src)
+        self.assertIn('"?mode=ro", uri=True', cs_src)
+
+        # 4. Accounting invariant: est_tokens is chars/4 (min 1 for non-empty), skill bodies never inflate catalog cost.
+        self.assertEqual(cs.est_tokens(""), 0)
+        self.assertEqual(cs.est_tokens("a"), 1)
+        self.assertEqual(cs.est_tokens("x" * 400), 100)
+        with tempfile.TemporaryDirectory() as tmp:
+            home, repo = make_fixture(Path(tmp))
+            baseline = cs.skills_cost(cs.collect(repo, home))
+            base_tokens = next(r["tokens"] for r in baseline["skills"] if (r["agent"], r["name"]) == ("codex", "shared-skill"))
+            # Append 40 KB to SKILL.md body; catalog line cost must not change.
+            skill_md = home / ".agents/skills/shared-skill/SKILL.md"
+            skill_md.write_text(skill_md.read_text() + "\n" + ("detailed instructions " * 2000))
+            after = cs.skills_cost(cs.collect(repo, home))
+            after_tokens = next(r["tokens"] for r in after["skills"] if (r["agent"], r["name"]) == ("codex", "shared-skill"))
+            self.assertEqual(after_tokens, base_tokens, "skill body must not be counted in catalog-line context cost")
+
+        # 5. Live HTTP server refuses foreign Host header (DNS rebinding guard) with 403.
+        with tempfile.TemporaryDirectory() as tmp:
+            home, repo = make_fixture(Path(tmp))
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", 0))
+                port = s.getsockname()[1]
+            with subprocess.Popen(
+                [sys.executable, "-B", str(HERE / "context_stack.py"), "--cwd", str(repo), "--home", str(home), "--serve", str(port)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            ) as proc:
+                try:
+                    ready = False
+                    for _ in range(40):
+                        try:
+                            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+                            conn.request("GET", "/api/sessions", headers={"Host": f"127.0.0.1:{port}"})
+                            resp = conn.getresponse()
+                            resp.read()
+                            conn.close()
+                            if resp.status == 200:
+                                ready = True
+                                break
+                        except OSError:
+                            time.sleep(0.1)
+                    self.assertTrue(ready, "context-stack server failed to start on 127.0.0.1")
+
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+                    conn.request("GET", "/", headers={"Host": "evil.example"})
+                    resp = conn.getresponse()
+                    resp.read()
+                    conn.close()
+                    self.assertEqual(resp.status, 403, "foreign Host header must be rejected with 403")
+                finally:
+                    proc.terminate()
+                    proc.wait(timeout=5)
 
 
 if __name__ == "__main__":
