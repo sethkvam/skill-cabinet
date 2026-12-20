@@ -1,15 +1,6 @@
-# Skill cabinet
+# Skill cabinet — domain invariants
 
-Use the `$typesafe-ai` skill when working on this project, if it is installed.
-Apply its guidance when evaluating semantic skill suggestions, grouping, routing,
-or other TypeSafe/Jev features. Read the relevant live documentation and cookbook
-before designing or implementing an integration.
-
-Keep known activation rules, exact lookups, configuration merges, and execution
-in code. Skill installation and catalog membership do not enable TypeSafe API
-calls. The cabinet remains local, with saved profiles, reviewed Apply, and durable
-Undo. Keep activation changes behind the explicit preview action and preserve
-unrelated host settings. An inference feature is a separately selected experiment.
-
-Keep personal paths, hostnames, and account names out of the code, tests, and
-docs; `make publish-check` scans for them. Run `make test` before committing.
+- Keep activation rules, exact lookups, configuration merges, and execution deterministic in code. Any LLM or inference feature is a separate opt-in experiment; catalog membership never triggers model calls.
+- Route every host settings/config write through an explicit preview and durable journaled Undo (`activation_runs`). Preserve unrelated host settings and never delete or replace existing user skill folders or symlinks.
+- Later is read-only; candidates (`skill_candidates`) stay strictly separate from local skills, profiles, and activation counts.
+- Run `make check` before finishing.
