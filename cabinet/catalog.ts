@@ -1108,15 +1108,17 @@ export function scanCatalog(
     for (const e of exposures.filter((e) => e.scope === project && !e.plugin)) {
       if (e.agent === "claude")
         e.state = cs[skills.get(e.skill_id)!.name] ?? e.state;
-      else if (
-        e.agent === "codex" &&
-        (cc.skills?.config ?? []).some(
+      else if (e.agent === "codex") {
+        const paths = [e.path, skills.get(e.skill_id)!.path];
+        const matching = (cc.skills?.config ?? []).filter(
           (c: Row) =>
-            c.enabled === false &&
-            [e.path, skills.get(e.skill_id)!.path].includes(c.path),
-        )
-      )
-        e.state = "off";
+            typeof c.enabled === "boolean" && paths.includes(c.path),
+        );
+        if (matching.length)
+          e.state = matching.some((c: Row) => c.enabled === false)
+            ? "off"
+            : "on";
+      }
     }
   }
   const allWarnings = [

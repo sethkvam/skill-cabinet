@@ -1,14 +1,18 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
+  existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   CLI_OPTIONS,
   createHandler,
@@ -16,6 +20,7 @@ import {
   openCatalog,
   scanCatalog,
 } from "./catalog";
+import { activationHistory, applyPrepared, prepareChanges } from "./activation";
 
 const CABINET_DIR = import.meta.dir;
 const REPO_ROOT = resolve(CABINET_DIR, "..");
@@ -308,5 +313,157 @@ test("CLI_OPTIONS and --help cover every flag and SKILL_CABINET_* env var parsed
   for (const opt of CLI_OPTIONS) {
     expect(help).toContain(opt.flag);
     if (opt.env) expect(help).toContain(opt.env);
+  }
+});
+
+test("markdown docs stay within pruned prose budget and have no broken relative links", () => {
+  const mdFiles: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === ".git" || entry.name === "node_modules") continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith(".md")) mdFiles.push(full);
+    }
+  };
+  walk(REPO_ROOT);
+
+  let totalBytes = 0;
+  for (const file of mdFiles) {
+    const content = readFileSync(file, "utf8");
+    const rel = file.slice(REPO_ROOT.length + 1);
+    totalBytes += Buffer.byteLength(content, "utf8");
+
+    // Every relative markdown link must resolve to an existing repo file.
+    const stripped = content.replace(/```[\s\S]*?```/g, "");
+    for (const m of stripped.matchAll(/\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)/g)) {
+      const target = m[1].trim();
+      if (/^(https?:|mailto:|#)/.test(target)) continue;
+      const resolved = resolve(dirname(file), target);
+      expect(
+        existsSync(resolved),
+        `${rel} contains broken relative link: ${target}`,
+      ).toBe(true);
+    }
+  }
+
+  const agentsPath = join(CABINET_DIR, "AGENTS.md");
+  expect(
+    statSync(agentsPath).size,
+    "cabinet/AGENTS.md must stay concise (<= 2 KB)",
+  ).toBeLessThanOrEqual(2048);
+  expect(
+    totalBytes,
+    "total repo markdown prose must stay within pruned budget (<= 8 KB)",
+  ).toBeLessThanOrEqual(8192);
+});
+
+test("removing the last Claude skillOverride deletes empty skillOverrides key and activationHistory orders same-ms runs deterministically", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cabinet-hardening-")));
+  try {
+    const home = join(root, "home");
+    const settingsPath = join(home, ".claude/settings.json");
+    mkdirSync(dirname(settingsPath), { recursive: true });
+    writeFileSync(
+      settingsPath,
+      JSON.stringify(
+        { permissions: { allow: ["Read"] }, skillOverrides: { alpha: "off" } },
+        null,
+        2,
+      ) + "\n",
+    );
+
+    const db = openCatalog(join(root, "catalog.sqlite3"));
+    const prepared = prepareChanges(
+      {
+        profile: {
+          id: "test-remove",
+          name: "Remove override",
+          agent: "claude",
+          scope: "global",
+          project_path: null,
+        },
+        settings_file: settingsPath,
+        links: [],
+        settings: [{ name: "alpha", state: null }],
+        blockers: [],
+        warnings: [],
+      },
+      home,
+      [],
+    );
+    expect(prepared.plan.blockers).toEqual([]);
+    applyPrepared(db, prepared);
+
+    const after = JSON.parse(readFileSync(settingsPath, "utf8"));
+    expect(after).toEqual({ permissions: { allow: ["Read"] } });
+    expect("skillOverrides" in after).toBe(false);
+
+    // Same-timestamp activation runs must sort deterministically by rowid DESC.
+    const ts = "2026-12-19T00:00:00.000Z";
+    db.query(
+      "INSERT INTO activation_runs (id, profile_id, profile_name, agent, scope, settings_file, created_at, status, journal, error) VALUES (?,?,?,?,?,?,?,?,?,NULL)",
+    ).run("run-first", "p1", "P1", "claude", "global", settingsPath, ts, "applied", "{}");
+    db.query(
+      "INSERT INTO activation_runs (id, profile_id, profile_name, agent, scope, settings_file, created_at, status, journal, error) VALUES (?,?,?,?,?,?,?,?,?,NULL)",
+    ).run("run-second", "p1", "P1", "claude", "global", settingsPath, ts, "applied", "{}");
+
+    const history = activationHistory(db) as { id: string }[];
+    const idxFirst = history.findIndex((r) => r.id === "run-first");
+    const idxSecond = history.findIndex((r) => r.id === "run-second");
+    expect(idxSecond).toBeGreaterThanOrEqual(0);
+    expect(idxFirst).toBeGreaterThan(idxSecond);
+    db.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Codex project config enabled = true overrides a globally disabled skill during scan", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cabinet-codex-proj-")));
+  try {
+    const home = join(root, "home");
+    const project = join(root, "proj");
+    const skillFile = join(project, ".agents/skills/demo-skill/SKILL.md");
+    mkdirSync(dirname(skillFile), { recursive: true });
+    writeFileSync(
+      skillFile,
+      "---\nname: demo-skill\ndescription: Demo skill.\n---\n# Demo\n",
+    );
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    writeFileSync(
+      join(home, ".codex/config.toml"),
+      [
+        `[projects.${JSON.stringify(project)}]`,
+        'trust_level = "trusted"',
+        "",
+        "[[skills.config]]",
+        `path = ${JSON.stringify(skillFile)}`,
+        "enabled = false",
+        "",
+      ].join("\n"),
+    );
+    mkdirSync(join(project, ".codex"), { recursive: true });
+    writeFileSync(
+      join(project, ".codex/config.toml"),
+      [
+        "[[skills.config]]",
+        `path = ${JSON.stringify(skillFile)}`,
+        "enabled = true",
+        "",
+      ].join("\n"),
+    );
+
+    const db = openCatalog(join(root, "catalog.sqlite3"));
+    scanCatalog(db, null, home, null);
+    const exposure = db
+      .query(
+        "SELECT state FROM exposures WHERE agent='codex' AND scope=? AND path=?",
+      )
+      .get(project, skillFile) as { state: string } | null;
+    expect(exposure?.state).toBe("on");
+    db.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

@@ -178,10 +178,14 @@ function settingsChange(plan: Plan) {
     )
       throw new Error("Claude skillOverrides must be an object.");
     if (!plan.settings.length) return null;
-    merged.skillOverrides = Object.fromEntries([
-      ...Object.entries(merged.skillOverrides ?? {}),
-      ...plan.settings.map((setting) => [setting.name, setting.state]),
-    ]);
+    const overrides: Record<string, any> = { ...(merged.skillOverrides ?? {}) };
+    for (const setting of plan.settings) {
+      if (setting.state === null || setting.state === undefined)
+        delete overrides[setting.name];
+      else overrides[setting.name] = setting.state;
+    }
+    if (Object.keys(overrides).length) merged.skillOverrides = overrides;
+    else delete merged.skillOverrides;
   }
   if (isDeepStrictEqual(parsed, merged)) return null;
   const content = codex
@@ -532,7 +536,7 @@ export function undoActivation(db: Database, id: string) {
 export function activationHistory(db: Database) {
   return db
     .query(
-      "SELECT id,profile_id,profile_name,agent,scope,settings_file,created_at,status,error FROM activation_runs ORDER BY created_at DESC LIMIT 30",
+      "SELECT id,profile_id,profile_name,agent,scope,settings_file,created_at,status,error FROM activation_runs ORDER BY created_at DESC, rowid DESC LIMIT 30",
     )
     .all();
 }
