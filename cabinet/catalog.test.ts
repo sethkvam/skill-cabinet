@@ -915,7 +915,7 @@ test("schema migration retains saved profiles and groups and protects private ba
     expect(after.group_skills).toEqual(before.group_skills);
     expect(
       (reopened.query("PRAGMA user_version").get() as any).user_version,
-    ).toBe(6);
+    ).toBe(7);
     expect(() =>
       saveProfile(reopened, {
         id: "migrated-agy",

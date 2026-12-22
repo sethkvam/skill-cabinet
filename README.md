@@ -4,8 +4,10 @@ Two local tools for people who run Codex, Claude Code, and Antigravity with many
 
 - **[Cabinet](cabinet/README.md)** catalogs every skill your agents can load,
   saves the set you have on as a profile, and turns skills on and off with a
-  reviewed preview and an Undo. It also opens the instruction and settings
-  files each agent reads. Bun, SQLite, and a loopback web page.
+  reviewed preview and an Undo. It tests whether skill descriptions catch the
+  prompts you expect, lists skills your agents have stopped using, and opens the
+  instruction and settings files each agent reads. Bun, SQLite, and a loopback
+  web page.
 - **[Context Stack](context-stack/README.md)** shows what a fresh Codex or
   Claude Code thread starts with in a given folder, where each piece came from,
   and what each skill's catalog line costs. Python standard library only.
@@ -51,6 +53,7 @@ Both tools keep their data in `~/.local/state/skill-cabinet/` (or
 ```sh
 make test            # Bun tests for the cabinet, Python tests for the context stack
 make publish-check   # fails on personal paths, hosts, or account names
+make check           # both
 ```
 
 ## License

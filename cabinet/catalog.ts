@@ -37,6 +37,15 @@ import {
   githubTransport,
   type GitHubGet,
 } from "./versions";
+import {
+  listCases,
+  removeCase,
+  runTriggerTests,
+  saveCases,
+  triggerCards,
+  triggerCommand,
+} from "./triggers";
+import { checkDays, formatUsage, usageReport } from "./usage";
 
 const HERE = import.meta.dir;
 // The database and context-cost.json live here unless --db names a file.
@@ -89,7 +98,7 @@ export function openCatalog(path: string) {
     "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;",
   );
   const version = (db.query("PRAGMA user_version").get() as Row).user_version;
-  if (version > 6) throw new Error("This catalog uses a newer schema.");
+  if (version > 7) throw new Error("This catalog uses a newer schema.");
   db.run(readFileSync(join(HERE, "schema.sql"), "utf8"));
   // Versions 4 and 5 add customization, update-check, and family columns.
   const added: [string, string, string][] = [
@@ -167,7 +176,7 @@ export function openCatalog(path: string) {
     if (fk.length)
       throw new Error("Schema migration failed foreign key verification.");
   }
-  db.run("PRAGMA user_version = 6;");
+  db.run("PRAGMA user_version = 7;");
   // Activation backups can include private host settings.
   if (path !== ":memory:")
     for (const file of [path, path + "-wal", path + "-shm"])
@@ -2182,6 +2191,20 @@ export function createHandler(
           .get(url.searchParams.get("id"));
         return row ? json(row) : json({ error: "Unknown skill" }, 404);
       }
+      if (request.method === "GET" && url.pathname === "/api/triggers") {
+        const id = url.searchParams.get("id") ?? "";
+        const skill = db.query("SELECT name FROM skills WHERE id=?").get(id) as Row | null;
+        if (!skill) return json({ error: "Unknown skill" }, 404);
+        const report = await runTriggerTests(
+          triggerCards(db, id),
+          listCases(db, skill.name),
+        );
+        return json({ skill: report.skills[0] ?? null });
+      }
+      if (request.method === "GET" && url.pathname === "/api/usage")
+        return json(
+          await usageReport(db, home, checkDays(url.searchParams.get("days"))),
+        );
       if (request.method === "GET" && url.pathname === "/api/context-cost")
         return json(readContextCost(contextCost));
       if (request.method === "GET" && url.pathname === "/api/plan") {
@@ -2277,6 +2300,17 @@ export function createHandler(
             registerAntigravityManifestFolder(db, input, library, home),
           );
         if (url.pathname === "/api/group") return json(saveGroup(db, input));
+        if (url.pathname === "/api/triggers/case") {
+          const skill = db
+            .query("SELECT name FROM skills WHERE id=?")
+            .get(requiredString(input.id, "a skill")) as Row | null;
+          if (!skill) throw new Error("Unknown skill");
+          return json(
+            input.remove === true
+              ? removeCase(db, skill.name, requiredString(input.prompt, "a prompt"))
+              : saveCases(db, [{ ...input, skill: skill.name }]),
+          );
+        }
         if (url.pathname === "/api/relationship") {
           if (
             !["complements", "alternative", "requires"].includes(input.kind) ||
@@ -2356,6 +2390,27 @@ if (import.meta.main) {
     scanCatalog(db, library, home, groups);
     console.log(
       JSON.stringify(await checkUpstream(db, githubTransport()), null, 2),
+    );
+    db.close();
+  } else if (args[0] === "triggers") {
+    scanCatalog(db, library, home, groups);
+    process.exitCode = await triggerCommand(db, {
+      skill: option("--skill", null, ""),
+      cases: option("--cases", null, ""),
+      importFile: option("--import", null, ""),
+      evalCommand: option("--eval-command", null, ""),
+      export: args.includes("--export"),
+      json: args.includes("--json"),
+    });
+    db.close();
+  } else if (args[0] === "unused") {
+    const days = checkDays(option("--days", null, ""));
+    scanCatalog(db, library, home, groups);
+    const report = await usageReport(db, home, days);
+    console.log(
+      args.includes("--json")
+        ? JSON.stringify(report, null, 2)
+        : formatUsage(report),
     );
     db.close();
   } else if (args[0] === "plan") {

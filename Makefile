@@ -1,4 +1,4 @@
-.PHONY: test cabinet cabinet-serve cabinet-build cabinet-rebuild cabinet-context-cost context-stack context-stack-page context-stack-test context-stack-snapshot context-stack-diff publish-check
+.PHONY: test check cabinet cabinet-triggers cabinet-unused cabinet-serve cabinet-build cabinet-rebuild cabinet-context-cost context-stack context-stack-page context-stack-test context-stack-snapshot context-stack-diff publish-check
 
 # The cabinet and the context stack share one state folder. Set
 # SKILL_CABINET_LIBRARY, SKILL_CABINET_ORIGIN, or SKILL_CABINET_LATER=1 in the
@@ -12,8 +12,20 @@ CONTEXT_STACK_CWD ?= $(CURDIR)
 
 # Run both suites: the cabinet's Bun tests and the context stack's Python tests.
 test:
-	bun test cabinet/catalog.test.ts cabinet/later.test.ts
+	bun test cabinet/catalog.test.ts cabinet/later.test.ts cabinet/triggers.test.ts cabinet/usage.test.ts
 	python3 -B context-stack/test_context_stack.py
+
+# Tests and the publish check, before committing.
+check: test publish-check
+
+# Run the saved skill trigger tests; fails when a case fails. Pass flags such as
+# CABINET_ARGS='--cases examples/triggers.json'.
+cabinet-triggers:
+	bun cabinet/catalog.ts triggers --db '$(CABINET_DB)' $(CABINET_ARGS)
+
+# List installed skills with no recent use in local session history.
+cabinet-unused:
+	bun cabinet/catalog.ts unused --db '$(CABINET_DB)' $(CABINET_ARGS)
 
 # Rescan, then serve the cabinet at http://127.0.0.1:$(CABINET_PORT).
 cabinet-serve:

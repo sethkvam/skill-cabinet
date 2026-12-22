@@ -53,7 +53,7 @@ loopback; `--bg` keeps the route, not the Bun server. Remove the route with
 
 ## Try it
 
-The cabinet has five tabs.
+The cabinet has six tabs.
 
 1. **Installed** shows what one agent sees now, globally or in one project:
    local skills that are on, local skills that are off, and skills from plugins
@@ -71,15 +71,17 @@ The cabinet has five tabs.
    Choose a skill for its instructions, copies, provenance, updates, groups,
    and connections. By default it hides cached plugin files that no agent
    has installed; **Show** → **Everything** includes them.
-6. **Profiles** groups saved profiles by agent and place. **Choose skills**
+6. **Unused** lists skills an agent can load but has not used lately, from
+   local session history. See [Unused skills](#unused-skills).
+7. **Profiles** groups saved profiles by agent and place. **Choose skills**
    opens the Library in edit mode with checkboxes and a sticky Save bar;
    **Preview and apply**, **Rename**, and **Delete** act on the profile.
    **New profile** can start from what is on now.
-7. **Instructions & config** lists the AGENTS.md, CLAUDE.md, GEMINI.md,
+8. **Instructions & config** lists the AGENTS.md, CLAUDE.md, GEMINI.md,
    modular rules, and settings files for each place and which agent reads each
    one. See
    [Instructions and configuration files](#instructions-and-configuration-files).
-8. **History** lists every apply, reset, and file edit with **Undo**.
+9. **History** lists every apply, reset, and file edit with **Undo**.
 
 Every write is previewed (skills) or explicit (files), journaled in SQLite
 before it happens, and undoable. Restart Codex or start a new Claude Code
@@ -163,6 +165,97 @@ never runs the context stack, and the context stack only reads the cabinet
 database. Its skill rows link here as `#library?skill=<id>`, or
 `#library?q=<name>` when it found no id.
 
+## Trigger tests
+
+An agent decides whether to start a skill mostly from its `description`. A
+trigger test records prompts that should and should not start one skill, then
+checks them against the descriptions of your skills. Add prompts in a skill's
+details in the **Library**, or run them from the repository root:
+
+```sh
+bun cabinet/catalog.ts triggers                                  # saved tests; exit 1 on a failure
+bun cabinet/catalog.ts triggers --cases examples/triggers.json   # a suite file, without saving it
+bun cabinet/catalog.ts triggers --import examples/triggers.json  # save a suite in the catalog
+bun cabinet/catalog.ts triggers --export > triggers-backup.json  # write saved tests out
+```
+
+`--skill NAME` limits a run to one skill and `--json` prints the full report.
+Saved tests live in the catalog database under the skill's name, so skill folders
+stay as installed. Suite files are JSON or YAML, described by
+[triggers.schema.json](triggers.schema.json):
+
+```json
+{
+  "version": 1,
+  "skills": {
+    "pr-writing": {
+      "should_trigger": ["Write a PR description for this branch"],
+      "should_not_trigger": ["Reply to this customer email"]
+    }
+  }
+}
+```
+
+The default check compares words, offline. It adds up the prompt's words found in
+the skill's name and description, weighting words that few skills use, adds
+weight for the skill's name and quoted trigger phrases, subtracts for words in
+“Not for …” clauses, and triggers at a score of 1.2. `/name` and `$name` always
+trigger, and are the only way to trigger a skill with
+`disable-model-invocation: true`. Treat the result as an estimate: it knows no
+synonyms and reads only the description.
+
+For failed cases it suggests description text, shown as a diff of `SKILL.md`
+with the result of re-checking your prompts against it. **The diff is a preview;
+the cabinet never writes `SKILL.md`.** To use it, edit the file yourself, or
+save the diff and run `patch -p1` in the skill folder.
+
+To check against a model instead, pass `--eval-command`:
+
+```sh
+bun cabinet/catalog.ts triggers --eval-command 'bun cabinet/fixtures/eval-stub.ts'
+```
+
+The command reads
+`{"version":1,"skills":[{"name","description"}],"cases":[{"id","prompt"}]}` on
+stdin and prints
+`{"results":[{"id":0,"triggered":["skill-name"],"reason":"optional"}]}`, with an
+empty `triggered` list when no skill applies.
+[eval-stub.ts](fixtures/eval-stub.ts) is a placeholder that picks a skill only
+when the prompt names it; replace it with your model call. The cabinet makes no
+model requests of its own.
+
+## Unused skills
+
+The **Unused** tab and the `unused` command list skills an agent can load but has
+not used in the last 21 days, so you can prune them.
+
+```sh
+bun cabinet/catalog.ts unused                  # or: make cabinet-unused
+bun cabinet/catalog.ts unused --days 7 --json
+```
+
+| Agent | Counts as use | Read from |
+| --- | --- | --- |
+| Claude Code | Skill tool calls, `/name` commands, and turns attributed to a skill | `~/.claude/projects` |
+| Codex | `$name` mentions, and tool calls that read a skill's `SKILL.md` | `~/.codex/sessions`, `~/.codex/archived_sessions` |
+| Antigravity | Not read, so its skills show as unknown | |
+
+A skill is called unused only when the history can show it: the skill has been on
+for the whole window, the agent ran in that window, and its session files reach
+back that far. Otherwise the report says why it cannot tell. Claude Code deletes
+transcripts after 30 days by default
+([`cleanupPeriodDays`](https://code.claude.com/docs/en/data-usage)), so windows
+longer than that need a longer retention.
+
+Codex starts a skill by reading its file, so reading one while editing your
+skills also counts there. A skill you need twice a year will appear on the list,
+so decide each one yourself: leave it out of a profile and apply it, or turn its
+plugin off.
+
+Session files are opened read-only, when you ask for the report. The report
+carries skill names, dates, and counts; nothing from prompts or replies is
+returned or stored.
+
 ## Bring skill discoveries from Later
 
 This page is off by default. Start the server with `--later` (or
@@ -232,7 +325,8 @@ Schema version 3 adds `later_sources` and `skill_candidates` while retaining
 existing profiles, groups, and apply history. Version 4 adds customization
 columns and `upstream_status`. Version 5 adds family columns, the update
 check's exact-match flag, and per-skill listing modes in profiles. Version 6
-adds Antigravity to the `exposures` and `profiles` agent constraints. Back up
+adds Antigravity to the `exposures` and `profiles` agent constraints. Version 7
+adds `trigger_cases`. Back up
 the database with the server stopped before switching versions; older cabinet
 code rejects a newer schema.
 
@@ -337,8 +431,8 @@ verification against this cabinet's skills and tasks.
 
 The cabinet defaults to a dark palette. **Dark mode** in the header toggles
 between dark and light; the choice is saved in this browser when local storage
-is available. Tabs are URL fragments (`#overview`, `#library`, `#profiles`,
-`#configs`, `#history`), so Back and reload keep the place.
+is available. Tabs are URL fragments (`#overview`, `#library`, `#usage`,
+`#profiles`, `#configs`, `#history`), so Back and reload keep the place.
 `#library?skill=<id>` opens that skill's details and `#library?q=<text>` fills
 the Library search; closing the details drops the link from the address. Skill details open
 in a modal side panel; closing it returns focus to the originating row. Form
@@ -375,6 +469,7 @@ See [schema.sql](schema.sql) for the complete relational model.
 | `profiles`, `profile_skills` | Agent + global/project target, selected definitions, listing modes    |
 | `activation_runs`            | Durable apply, reset, file edit, and undo history with private backups |
 | `upstream_status`            | Latest upstream state per skill from the last update check            |
+| `trigger_cases`              | Prompts each skill name should or should not start                    |
 | `later_sources`              | Explicit library/account/category connections for candidate imports   |
 | `skill_candidates`           | Imported link provenance, review notes/status, and verified local links |
 | `meta`                       | Import time, roots, warnings, and initial-seed marker                 |
@@ -409,7 +504,8 @@ discovered projects. Hidden staging/trash directories are skipped; the Codex
 `.system` folder is included. Only the selected agent settings files, skill
 lockfiles, plugin install records and marketplace manifests, and the project
 keys of `~/.claude.json` are parsed. Credentials, session history, and other
-project contents are outside the import.
+project contents are outside the import. Only the
+[unused-skill report](#unused-skills) reads session history.
 
 ## CLI and validation
 

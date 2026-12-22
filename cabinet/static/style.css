@@ -1277,3 +1277,27 @@ form textarea {
     font-size: max(16px, 1rem);
   }
 }
+
+/* Trigger tests */
+.trigger-cases {
+  list-style: none;
+  margin: 10px 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+.detail-section .trigger-prompt {
+  color: var(--ink);
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+.pill.fail {
+  background: var(--error-surface);
+  color: var(--error);
+}
+.diff-add {
+  color: var(--green);
+}
+.diff-del {
+  color: var(--error);
+}

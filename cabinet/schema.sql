@@ -132,4 +132,12 @@ CREATE TABLE IF NOT EXISTS upstream_status (
   checked_at TEXT NOT NULL,
   exact INTEGER NOT NULL DEFAULT 0
 );
-PRAGMA user_version = 6;
+-- Owner-written trigger test prompts, keyed by skill name so they outlive rescans.
+CREATE TABLE IF NOT EXISTS trigger_cases (
+  skill_name TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  expect TEXT NOT NULL CHECK (expect IN ('trigger','ignore')),
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (skill_name, prompt)
+);
+PRAGMA user_version = 7;
