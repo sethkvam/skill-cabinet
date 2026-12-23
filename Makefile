@@ -12,7 +12,7 @@ CONTEXT_STACK_CWD ?= $(CURDIR)
 
 # Run both suites: the cabinet's Bun tests and the context stack's Python tests.
 test:
-	bun test cabinet/catalog.test.ts cabinet/later.test.ts cabinet/triggers.test.ts cabinet/usage.test.ts
+	bun test cabinet
 	python3 -B context-stack/test_context_stack.py
 
 # Tests and the publish check, before committing.

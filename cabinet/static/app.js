@@ -722,10 +722,10 @@ async function renderUsage() {
             ? `<details class="setup-group"><summary><h3>${title} · ${of(status).length}</h3></summary>${list(of(status))}</details>`
             : "";
         const history = section.tracked
-          ? `${plural(section.sessions, "session")} in the last ${usage.days} days · history goes back ${plural(section.covered_days ?? 0, "day")}${section.unreadable ? ` · ${plural(section.unreadable, "file")} unreadable` : ""}`
+          ? `${plural(section.sessions, "session")} in the last ${usage.days} days · history goes back ${plural(section.covered_days ?? 0, "day")}${section.unreadable ? ` · ${section.unreadable} unreadable file(s) or folder(s)` : ""}`
           : "Skill cabinet does not read this agent's session history.";
         const unused = of("unused");
-        return `<section class="setup-group"><h3>${esc(section.label)} · ${unused.length} not used</h3><p class="muted">${esc(history)}</p>${unused.length ? list(unused) : ""}${group("unknown", "Cannot tell yet")}${group("new", "Recently added")}${group("used", "Used")}</section>`;
+        return `<section class="setup-group"><h3>${esc(section.label)} · ${unused.length} not used</h3><p class="muted">${esc(history)}</p>${unused.length ? list(unused) : ""}${group("unknown", "Cannot tell yet")}${group("new", "Recently added or switched on")}${group("used", "Used")}</section>`;
       })
       .join("") || '<p class="empty">No installed skills were found.</p>';
   bindRows($("#usage-list"));

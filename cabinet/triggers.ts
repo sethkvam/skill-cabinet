@@ -2,7 +2,9 @@
 // offline by word overlap with its description, or by an external command.
 // Suggested description edits are returned as diffs; SKILL.md is never written.
 import type { Database } from "bun:sqlite";
+import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { constants } from "node:os";
 import { dirname } from "node:path";
 
 type Row = Record<string, any>;
@@ -26,7 +28,7 @@ const CASE_LIMIT = 100;
 // ---- Words ----
 
 const STOPWORDS = new Set(
-  `a an and or the to of for in on at by with from into about as is are be been being was were it its this that these those there here i me my we our you your they them their he she his her do does did done have has had can could would should will shall may might must not no yes if then else when while where which who whom whose what why how so than too very just also only any all some each every other another more most much many few own same such both either neither please help make use used using user users skill skills agent agents ask asks asked asking want wants need needs like get gets got new something thing things way ways etc eg ie vs via per up out over under again further once request requests`.split(
+  `a an and or the to of for in on at by with from into about as is are be been being was were it its this that these those there here i me my we our you your they them their he she his her do does did done have has had can could would should will shall may might must not no yes if then else when while where which who whom whose what why how so than too very just also only any all some each every other another more most much many few own same such both either neither please help make use used using user users skill skills agent agents ask asks asked asking want wants need needs like get gets got new something thing things way ways etc eg ie vs via per up out over under again further once request requests dont doesnt didnt cant cannot wont isnt arent wasnt werent shouldnt wouldnt couldnt havent hasnt`.split(
     /\s+/,
   ),
 );
@@ -70,22 +72,52 @@ const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 
 // ---- Lexical matcher ----
 
-// Clauses that say when a skill does not apply.
-const NEGATIVE =
-  /^(?:(?:and|but) )?(?:not(?! only)\b|never\b|skip\b|avoid\b|do not\b|don['’]?t\b|does not\b|doesn['’]?t\b)|^for [^.]*\buse [a-z0-9]+(?:-[a-z0-9]+)+/i;
+// The words that open an exclusion. They are not part of what it excludes.
+const EXCLUSION =
+  /^(?:(?:and|but)\s+)?(?:not(?!\s+(?:only|just|limited)\b)\b(?:\s+(?:for|when)\b)?|never\b|skip\b|avoid\b|do not\b|don['’]?t\b|does not\b|doesn['’]?t\b)/i;
+// "For X use other-skill" hands those requests to another skill.
+const REDIRECT = /^for [^.]*\buse [a-z0-9]+(?:-[a-z0-9]+)+/i;
+// An exclusion in parentheses covers only what is inside them.
+const ASIDE =
+  /\(\s*((?:(?:and|but)\s+)?(?:not\s+(?:for|when)|never|do not|don['’]?t)\b[^()]*)\)/gi;
+// Where a description moves on: sentences, lines, dashes, and a mid-sentence
+// ", but not …" or "… but not for …".
+const BOUNDARY = new RegExp(
+  [
+    /(?<=[.;!?])\s+/,
+    /\n+/,
+    /\s+[—–]\s+/,
+    /,\s+(?=(?:(?:and|but)\s+)?(?:not|never)\s+(?:for|when)\b)/,
+    /,\s+(?=but\s+(?:not(?!\s+(?:only|just|limited)\b)|never|do not|don['’]?t)\b)/,
+    /\s+(?=(?:and|but)\s+not\s+(?:for|when)\b)/,
+  ]
+    .map((r) => r.source)
+    .join("|"),
+  "i",
+);
 
-function profile(card: SkillCard) {
-  const clauses = card.description
-    .split(/(?<=[.;!?])\s+|\n+|\s+[—–]\s+|,\s+(?=not\s+(?:for|when)\b)/i)
+function clauses(description: string) {
+  const asides: string[] = [];
+  const rest = description.replace(ASIDE, (_, inside: string) => {
+    asides.push(inside);
+    return " ";
+  });
+  return [
+    // Capitals mark an exclusion wherever they appear.
+    ...rest.split(BOUNDARY).flatMap((c) => c.split(/(?=\bNOT FOR\b)/)),
+    ...asides,
+  ]
     .map((c) => c.trim())
     .filter(Boolean);
+}
+
+function profile(card: SkillCard) {
   const positive: string[] = [],
     negative: string[] = [];
-  for (const clause of clauses)
-    (NEGATIVE.test(clause) || /\bNOT FOR\b/.test(clause)
-      ? negative
-      : positive
-    ).push(clause);
+  for (const clause of clauses(card.description))
+    if (EXCLUSION.test(clause)) negative.push(clause.replace(EXCLUSION, ""));
+    else if (REDIRECT.test(clause)) negative.push(clause);
+    else positive.push(clause);
   const name = new Set(stems(card.name.replace(/[-_:]/g, " ")));
   const does = new Set(positive.flatMap(stems));
   return {
@@ -171,7 +203,54 @@ export type EvalRequest = {
 export type EvalAnswer = { triggered: string[]; reason?: string };
 export type Evaluator = (request: EvalRequest) => Promise<Map<number, EvalAnswer>>;
 
-// The pluggable runner: any command that reads an EvalRequest and prints
+// Runs a shell command in its own process group, so that a timeout or an
+// interrupt stops everything it started, not only the shell.
+function runInGroup(command: string, input: string, timeoutMs: number) {
+  type Result = { out: string; err: string; exit: number | string; late: boolean };
+  return new Promise<Result>((resolve, reject) => {
+    const child = spawn("sh", ["-c", command], { detached: true });
+    const out: Buffer[] = [],
+      err: Buffer[] = [];
+    let late = false;
+    const stop = () => {
+      try {
+        process.kill(-child.pid!, "SIGKILL");
+      } catch {} // The group already ended.
+    };
+    const interrupt = (signal: NodeJS.Signals) => {
+      stop();
+      process.exit(128 + constants.signals[signal]);
+    };
+    const timer = setTimeout(() => {
+      late = true;
+      stop();
+    }, timeoutMs);
+    const settle = () => {
+      clearTimeout(timer);
+      process.off("SIGINT", interrupt).off("SIGTERM", interrupt);
+    };
+    process.on("SIGINT", interrupt).on("SIGTERM", interrupt);
+    child.stdout.on("data", (chunk) => out.push(chunk));
+    child.stderr.on("data", (chunk) => err.push(chunk));
+    child.stdin.on("error", () => {}); // The command need not read its input.
+    child.on("error", (error) => {
+      settle();
+      reject(error);
+    });
+    child.on("close", (code, signal) => {
+      settle();
+      resolve({
+        out: Buffer.concat(out).toString(),
+        err: Buffer.concat(err).toString(),
+        exit: code ?? signal ?? "unknown",
+        late,
+      });
+    });
+    child.stdin.end(input);
+  });
+}
+
+// The pluggable evaluator: any command that reads an EvalRequest and prints
 // {"results":[{"id":0,"triggered":["skill"],"reason":"..."}]}. This is where an
 // LLM check plugs in; see fixtures/eval-stub.ts. The cabinet itself calls no model.
 export function commandEvaluator(
@@ -179,34 +258,29 @@ export function commandEvaluator(
   timeoutMs = 120_000,
 ): Evaluator {
   return async (request) => {
-    const run = Bun.spawn(["sh", "-c", command], {
-      stdin: new Blob([JSON.stringify(request)]),
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: timeoutMs,
-    });
-    const [out, err, code] = await Promise.all([
-      new Response(run.stdout).text(),
-      new Response(run.stderr).text(),
-      run.exited,
-    ]);
-    if (code !== 0)
+    const run = await runInGroup(command, JSON.stringify(request), timeoutMs);
+    if (run.late)
       throw new Error(
-        `The evaluator command failed (exit ${code}): ${err.trim().slice(0, 500)}`,
+        `The evaluator command timed out after ${timeoutMs / 1000} seconds.`,
+      );
+    if (run.exit !== 0)
+      throw new Error(
+        `The evaluator command failed (exit ${run.exit}): ${run.err.trim().slice(0, 500)}`,
       );
     let results: unknown;
     try {
-      results = JSON.parse(out).results;
+      results = JSON.parse(run.out).results;
     } catch {
       throw new Error("The evaluator command did not print JSON results.");
     }
     const answers = new Map<number, EvalAnswer>();
     for (const r of Array.isArray(results) ? results : [])
       if (
-        Array.isArray(r?.triggered) &&
+        /^\d+$/.test(String(r?.id)) && // A number or a numeric string.
+        Array.isArray(r.triggered) &&
         r.triggered.every((n: unknown) => typeof n === "string")
       )
-        answers.set(r.id, { triggered: r.triggered, reason: r.reason });
+        answers.set(Number(r.id), { triggered: r.triggered, reason: r.reason });
     const missing = request.cases.filter((c) => !answers.has(c.id)).length;
     if (missing)
       throw new Error(`The evaluator command left ${missing} case(s) unanswered.`);
@@ -687,6 +761,7 @@ export async function triggerCommand(
     importFile: string;
     evalCommand: string;
     export: boolean;
+    prune: boolean;
     json: boolean;
   },
 ) {
@@ -700,22 +775,48 @@ export async function triggerCommand(
     console.log(JSON.stringify(formatSuite(listCases(db)), null, 2));
     return 0;
   }
-  const cases = (options.cases ? suite(options.cases) : listCases(db)).filter(
-    (c) => !options.skill || c.skill === options.skill,
-  );
-  if (!cases.length) {
+  const cards = triggerCards(db);
+  const installed = new Set(cards.map((c) => c.name));
+  const wanted = (c: TriggerCase) => !options.skill || c.skill === options.skill;
+  // Saved prompts outlive their skills.
+  const saved = listCases(db).filter(wanted);
+  const stale = saved.filter((c) => !installed.has(c.skill));
+  const gone = [...new Set(stale.map((c) => c.skill))];
+  if (options.prune) {
+    for (const t of stale) removeCase(db, t.skill, t.prompt);
+    console.error(
+      stale.length
+        ? `Removed ${stale.length} saved prompt(s) for ${gone.join(", ")}. They are printed below; --import restores them.`
+        : "Every saved prompt belongs to an installed or selectable skill.",
+    );
+    if (stale.length)
+      console.log(JSON.stringify(formatSuite(stale), null, 2));
+    return 0;
+  }
+  // A suite file names its skills on purpose, so a missing one fails there.
+  const skipped = options.cases ? [] : gone;
+  const cases = options.cases
+    ? suite(options.cases).filter(wanted)
+    : saved.filter((c) => installed.has(c.skill));
+  if (skipped.length)
+    console.error(
+      `Skipped ${stale.length} saved prompt(s) for skills that are not installed or selectable: ${skipped.join(", ")}. Delete them with --prune.`,
+    );
+  if (!cases.length && !skipped.length) {
     console.error(
       "No trigger test prompts. Add them on a skill in the Library, or pass --cases FILE.",
     );
     return 1;
   }
   const report = await runTriggerTests(
-    triggerCards(db),
+    cards,
     cases,
     options.evalCommand ? commandEvaluator(options.evalCommand) : undefined,
   );
   console.log(
-    options.json ? JSON.stringify(report, null, 2) : formatReport(report),
+    options.json
+      ? JSON.stringify({ ...report, skipped }, null, 2)
+      : formatReport(report),
   );
   return report.failed ? 1 : 0;
 }

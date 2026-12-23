@@ -915,7 +915,7 @@ test("schema migration retains saved profiles and groups and protects private ba
     expect(after.group_skills).toEqual(before.group_skills);
     expect(
       (reopened.query("PRAGMA user_version").get() as any).user_version,
-    ).toBe(7);
+    ).toBe(6);
     expect(() =>
       saveProfile(reopened, {
         id: "migrated-agy",
@@ -929,6 +929,28 @@ test("schema migration retains saved profiles and groups and protects private ba
     expect(after.skills.every((s: any) => "superseded_by" in s)).toBe(true);
     for (const file of [path, path + "-wal", path + "-shm"])
       if (existsSync(file)) expect(statSync(file).mode & 0o777).toBe(0o600);
+  } finally {
+    reopened.close();
+  }
+});
+
+test("a version 6 catalog without the newer tables gains them and stays version 6", () => {
+  const f = fixture(),
+    path = join(f.base, "data/catalog.sqlite3");
+  f.db.run(
+    "DROP TABLE trigger_cases; DROP TABLE skill_on_since; DELETE FROM meta WHERE key='on_since_baseline';",
+  );
+  const reopened = openCatalog(path);
+  try {
+    // Older cabinet code refuses a higher number, so these additions keep it.
+    expect(reopened.query("PRAGMA user_version").get()).toEqual({
+      user_version: 6,
+    });
+    scanCatalog(reopened, f.library, f.home);
+    expect(
+      reopened.query("SELECT DISTINCT since FROM skill_on_since").all(),
+    ).toEqual([{ since: 0 }]);
+    expect(reopened.query("SELECT * FROM trigger_cases").all()).toEqual([]);
   } finally {
     reopened.close();
   }

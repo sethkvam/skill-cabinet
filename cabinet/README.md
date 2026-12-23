@@ -176,12 +176,14 @@ details in the **Library**, or run them from the repository root:
 bun cabinet/catalog.ts triggers                                  # saved tests; exit 1 on a failure
 bun cabinet/catalog.ts triggers --cases examples/triggers.json   # a suite file, without saving it
 bun cabinet/catalog.ts triggers --import examples/triggers.json  # save a suite in the catalog
-bun cabinet/catalog.ts triggers --export > triggers-backup.json  # write saved tests out
+bun cabinet/catalog.ts triggers --export > ~/skill-triggers.json # write saved tests out
+bun cabinet/catalog.ts triggers --prune                          # delete tests of removed skills
 ```
 
 `--skill NAME` limits a run to one skill and `--json` prints the full report.
 Saved tests live in the catalog database under the skill's name, so skill folders
-stay as installed. Suite files are JSON or YAML, described by
+stay as installed. Tests saved for a skill that is no longer installed are
+skipped; `--prune` deletes them and prints what it removed. Suite files are JSON or YAML, described by
 [triggers.schema.json](triggers.schema.json):
 
 ```json
@@ -219,7 +221,9 @@ The command reads
 `{"version":1,"skills":[{"name","description"}],"cases":[{"id","prompt"}]}` on
 stdin and prints
 `{"results":[{"id":0,"triggered":["skill-name"],"reason":"optional"}]}`, with an
-empty `triggered` list when no skill applies.
+empty `triggered` list when no skill applies. The request carries the name and
+description of every skill the model can start, even with `--skill`. The command
+and everything it starts are stopped after two minutes.
 [eval-stub.ts](fixtures/eval-stub.ts) is a placeholder that picks a skill only
 when the prompt names it; replace it with your model call. The cabinet makes no
 model requests of its own.
@@ -242,7 +246,9 @@ bun cabinet/catalog.ts unused --days 7 --json
 
 A skill is called unused only when the history can show it: the skill has been on
 for the whole window, the agent ran in that window, and its session files reach
-back that far. Otherwise the report says why it cannot tell. Claude Code deletes
+back that far and can all be read. Otherwise the report says why it cannot tell.
+Each scan notes when a skill is first switched on, so one you have just turned
+back on counts as new. Claude Code deletes
 transcripts after 30 days by default
 ([`cleanupPeriodDays`](https://code.claude.com/docs/en/data-usage)), so windows
 longer than that need a longer retention.
@@ -325,8 +331,9 @@ Schema version 3 adds `later_sources` and `skill_candidates` while retaining
 existing profiles, groups, and apply history. Version 4 adds customization
 columns and `upstream_status`. Version 5 adds family columns, the update
 check's exact-match flag, and per-skill listing modes in profiles. Version 6
-adds Antigravity to the `exposures` and `profiles` agent constraints. Version 7
-adds `trigger_cases`. Back up
+adds Antigravity to the `exposures` and `profiles` agent constraints. The
+`trigger_cases` and `skill_on_since` tables are additions that older code
+ignores, so they keep version 6. Back up
 the database with the server stopped before switching versions; older cabinet
 code rejects a newer schema.
 
@@ -470,6 +477,7 @@ See [schema.sql](schema.sql) for the complete relational model.
 | `activation_runs`            | Durable apply, reset, file edit, and undo history with private backups |
 | `upstream_status`            | Latest upstream state per skill from the last update check            |
 | `trigger_cases`              | Prompts each skill name should or should not start                    |
+| `skill_on_since`             | When each agent first had a skill switched on                         |
 | `later_sources`              | Explicit library/account/category connections for candidate imports   |
 | `skill_candidates`           | Imported link provenance, review notes/status, and verified local links |
 | `meta`                       | Import time, roots, warnings, and initial-seed marker                 |

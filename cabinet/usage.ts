@@ -1,7 +1,7 @@
 // Which installed skills each agent has used recently, from its local session
 // history. Read-only: only skill names and timestamps leave the transcripts.
 import type { Database } from "bun:sqlite";
-import { lstatSync, readdirSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 type Row = Record<string, any>;
@@ -81,18 +81,27 @@ function codexSignals(record: Row): unknown[] {
 const key = (name: string) =>
   name.trim().replace(/^[/$]/, "").split(":").at(-1)!.toLowerCase();
 
-function files(dir: string, name: RegExp, out: string[] = []) {
-  let entries;
-  try {
-    entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return out;
-  }
-  for (const entry of entries)
-    if (entry.isDirectory()) files(join(dir, entry.name), name, out);
-    else if (entry.isFile() && name.test(entry.name))
-      out.push(join(dir, entry.name));
-  return out;
+// Session files under root. Linked folders are followed, each real folder once.
+// `unreadable` counts the folders and links whose sessions cannot be seen.
+function sessionFiles(root: string, name: RegExp) {
+  const files = new Map<string, string>(), // real path -> path as reached
+    walked = new Set<string>();
+  let unreadable = 0;
+  const walk = (path: string, depth: number) => {
+    try {
+      const real = realpathSync(path);
+      if (statSync(real).isDirectory()) {
+        if (depth > 8 || walked.has(real)) return;
+        walked.add(real);
+        for (const entry of readdirSync(path)) walk(join(path, entry), depth + 1);
+      } else if (name.test(basename(path))) files.set(real, path);
+    } catch (error: any) {
+      // A missing root means no history. Anything else hides sessions.
+      if (depth || error.code !== "ENOENT") unreadable++;
+    }
+  };
+  walk(root, 0);
+  return { paths: [...files.values()], unreadable };
 }
 
 // The lines containing any marker, found by byte search so that large
@@ -126,9 +135,11 @@ async function readHistory(
     uses: History["uses"] = new Map();
   let oldest: number | null = null,
     unreadable = 0;
-  for (const path of source.folders.flatMap((f) =>
-    files(join(home, f), source.file),
-  )) {
+  const found = source.folders.map((f) =>
+    sessionFiles(join(home, f), source.file),
+  );
+  for (const folder of found) unreadable += folder.unreadable;
+  for (const path of found.flatMap((f) => f.paths)) {
     try {
       const modified = statSync(path).mtimeMs;
       // Cleanup removes sessions by age, so history is complete back to the
@@ -173,19 +184,42 @@ type Installed = {
 };
 
 // When the skill folder or link appeared on this machine. Providers recreate
-// their skill folders on update, so those are dated by the folder holding them:
-// the plugin's folder for cached plugins.
+// folders on update, so those are dated by a folder that outlives the update:
+// the plugin's folder, or the skills folder holding bundled or synced skills.
 function addedAt(link: string, managed: boolean) {
   const dir = dirname(link);
-  const plugin = dir.match(
-    /^(.*[\\/]plugins[\\/]cache[\\/][^\\/]+[\\/][^\\/]+)[\\/]/,
+  const holder = (
+    dir.match(/^(.*[\\/]plugins[\\/]cache[\\/][^\\/]+[\\/][^\\/]+)[\\/]/) ??
+    dir.match(/^(.*?)[\\/]\.system[\\/]/) ??
+    dir.match(/^(.*[\\/]\.claude[\\/]skills)[\\/]synced[\\/]/)
   )?.[1];
   try {
-    const stat = lstatSync(plugin ?? (managed ? dirname(dir) : dir));
+    const stat = lstatSync(holder ?? (managed ? dirname(dir) : dir));
     return stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.mtimeMs;
   } catch {
     return Infinity;
   }
+}
+
+// Called inside a scan's transaction once exposures are saved: remember when
+// each agent first had each skill switched on. Skills already on at the first
+// tracked scan get 0, so their folders date them. A skill switched off loses its
+// stamp and gets a new one when it comes back.
+export function trackSwitchedOn(db: Database, now = Date.now()) {
+  const on = `SELECT e.agent, s.name FROM exposures e
+    JOIN skills s ON s.id=e.skill_id WHERE s.available=1 AND e.state<>'off'`;
+  const tracking = db
+    .query("SELECT 1 FROM meta WHERE key='on_since_baseline'")
+    .get();
+  db.query(
+    `DELETE FROM skill_on_since WHERE (agent, skill_name) NOT IN (${on})`,
+  ).run();
+  db.query(
+    `INSERT OR IGNORE INTO skill_on_since SELECT agent, name, ? FROM (${on})`,
+  ).run(tracking ? now : 0);
+  db.query("INSERT OR IGNORE INTO meta VALUES ('on_since_baseline', ?)").run(
+    String(now),
+  );
 }
 
 // Skills each agent can currently load, one entry per name.
@@ -193,8 +227,10 @@ function installed(db: Database) {
   const agents = new Map<Agent, Map<string, Installed>>();
   for (const row of db
     .query(
-      `SELECT e.agent, e.scope, e.path AS link, s.id, s.name, s.path, s.external
+      `SELECT e.agent, e.scope, e.path AS link, s.id, s.name, s.path, s.external,
+         t.since
        FROM exposures e JOIN skills s ON s.id=e.skill_id
+       LEFT JOIN skill_on_since t ON t.agent=e.agent AND t.skill_name=s.name
        WHERE s.available=1 AND e.state<>'off' ORDER BY s.name, s.path`,
     )
     .all() as Row[]) {
@@ -212,7 +248,11 @@ function installed(db: Database) {
     for (const file of [row.link, row.path])
       entry.keys.add(key(basename(dirname(file))));
     entry.scopes.add(row.scope);
-    entry.added = Math.min(entry.added, addedAt(row.link, !!row.external));
+    // New as of the later of its folder's date and the day it was switched on.
+    entry.added = Math.min(
+      entry.added,
+      Math.max(row.since ?? 0, addedAt(row.link, !!row.external)),
+    );
     entry.managed ||= !!row.external;
   }
   return agents;
@@ -285,12 +325,14 @@ export async function usageReport(
             : !history
               ? ["unknown", `${label} session history is not read.`]
               : skill.added > since
-                ? ["new", `Added in the last ${span(days)}.`]
-                : !history.sessions
-                  ? ["unknown", `No ${label} sessions in the last ${span(days)}.`]
-                  : covered! < days
-                    ? ["unknown", `${label} history only goes back ${span(covered!)}.`]
-                    : ["unused", last === null ? `No use found in the last ${span(days)}.` : `Last used on ${date(last)}.`];
+                ? ["new", `Added or switched on in the last ${span(days)}.`]
+                : history.unreadable
+                  ? ["unknown", `Some ${label} session history could not be read.`]
+                  : !history.sessions
+                    ? ["unknown", `No ${label} sessions in the last ${span(days)}.`]
+                    : covered! < days
+                      ? ["unknown", `${label} history only goes back ${span(covered!)}.`]
+                      : ["unused", last === null ? `No use found in the last ${span(days)}.` : `Last used on ${date(last)}.`];
         return {
           id: skill.id,
           name: skill.name,
@@ -326,7 +368,7 @@ export function formatUsage(report: UsageReport) {
       `  ${of("unused").length} unused, ${of("used").length} used, ${of("new").length} new, ${unknown.length} unknown${unknown[0] ? ` (${unknown[0].reason})` : ""}`,
     );
     if (section.unreadable)
-      out.push(`  ${section.unreadable} session file(s) could not be read.`);
+      out.push(`  ${section.unreadable} session file(s) or folder(s) could not be read.`);
   }
   if (!report.agents.length) out.push("No installed skills were found.");
   return out.join("\n");

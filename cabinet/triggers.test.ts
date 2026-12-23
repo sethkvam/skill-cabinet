@@ -14,6 +14,7 @@ import {
   commandEvaluator,
   editDescription,
   formatSuite,
+  matcher,
   parseSuite,
   runTriggerTests,
   triggerCards,
@@ -99,6 +100,36 @@ test("matching honors descriptions, not-for clauses, explicit names, and disable
   const release = report.skills.find((s) => s.skill === "release")!;
   expect(release.suggestion).toBeNull();
   expect(release.notes.join(" ")).toContain("disable-model-invocation");
+});
+
+test("an exclusion covers its own clause, not the rest of the sentence or its own negation", () => {
+  const notes = (description: string, prompt: string) =>
+    matcher([
+      { name: "notes", description },
+      { name: "travel", description: "Plan travel." },
+    ])(prompt).find((r) => r.name === "notes")!;
+  for (const exclusion of [
+    ", but not for podcasts.",
+    " (not for podcasts).",
+    " (NOT FOR podcasts).",
+    "; not for podcasts.",
+    " NOT FOR podcasts.",
+  ]) {
+    const description = "Summarize meeting recordings" + exclusion;
+    expect(notes(description, "Summarize the meeting recording").triggered).toBe(true);
+    expect(notes(description, "Summarize the podcasts").excluded).toEqual(["podcasts"]);
+  }
+  // "Not limited to" widens a skill.
+  expect(
+    notes("Summarize recordings, but not limited to podcasts.", "Summarize the podcasts").triggered,
+  ).toBe(true);
+  for (const exclusion of ["Don't use for travel.", "Never use for travel."])
+    expect(
+      notes(
+        `Summarize meeting recordings. ${exclusion}`,
+        "I don't know, never mind: summarize the meeting recording",
+      ),
+    ).toMatchObject({ triggered: true, excluded: [] });
 });
 
 test("a failed case yields a diff that applies cleanly, fixes the case, and is never written", async () => {
@@ -195,6 +226,18 @@ test("an external evaluator decides pass or fail and must answer every case", as
     );
   await expect(run(`echo '{"results":[]}'`)).rejects.toThrow("unanswered");
   await expect(run("exit 3")).rejects.toThrow("exit 3");
+  const answered = await run(`echo '{"results":[{"id":"0","triggered":["pr-writing"]}]}'`);
+  expect(answered.passed).toBe(1);
+  // A timeout stops the whole pipeline, so its output closes at once.
+  const started = performance.now();
+  await expect(
+    runTriggerTests(
+      triggerCards(f.db),
+      cases("pr-writing", ["write"]),
+      commandEvaluator("sleep 20 | cat", 300),
+    ),
+  ).rejects.toThrow("timed out after 0.3 seconds");
+  expect(performance.now() - started).toBeLessThan(4000);
 });
 
 test("CLI imports a suite and fails on a failing case; the API runs saved cases without writing skills", async () => {
@@ -207,17 +250,23 @@ test("CLI imports a suite and fails on a failing case; the API runs saved cases 
       formatSuite(cases("diagnosing-bugs", ["The export keeps failing"])),
     ),
   );
+  // The developer's own library and groups stay out of the run.
   const cli = (...args: string[]) =>
-    Bun.spawnSync([
-      process.execPath,
-      join(import.meta.dir, "catalog.ts"),
-      "triggers",
-      "--db",
-      f.dbPath,
-      "--home",
-      f.home,
-      ...args,
-    ]);
+    Bun.spawnSync(
+      [
+        process.execPath,
+        join(import.meta.dir, "catalog.ts"),
+        "triggers",
+        "--db",
+        f.dbPath,
+        "--home",
+        f.home,
+        ...args,
+      ],
+      {
+        env: { ...process.env, SKILL_CABINET_LIBRARY: "", SKILL_CABINET_GROUPS: "none" },
+      },
+    );
   expect(cli("--import", suite).exitCode).toBe(0);
   const run = cli();
   expect(run.exitCode).toBe(1);
@@ -246,4 +295,16 @@ test("CLI imports a suite and fails on a failing case; the API runs saved cases 
   await post({ prompt: add.prompt, remove: true }, { "X-Skill-Catalog": "1" });
   expect((await get()).total).toBe(1);
   expect(readFileSync(f.files["diagnosing-bugs"], "utf8")).toBe(before);
+
+  // Prompts saved for a skill that is gone are skipped until pruned.
+  writeFileSync(suite, JSON.stringify(formatSuite(cases("removed-skill", ["anything"]))));
+  expect(cli("--import", suite).exitCode).toBe(0);
+  const skipped = cli("--skill", "removed-skill");
+  expect(skipped.exitCode).toBe(0);
+  expect(skipped.stderr.toString()).toContain("Skipped 1 saved prompt(s)");
+  expect(cli("--cases", suite).exitCode).toBe(1); // A suite file names it on purpose.
+  expect(cli("--prune").stdout.toString()).toContain("removed-skill");
+  const kept = cli("--export").stdout.toString();
+  expect(kept).toContain("diagnosing-bugs");
+  expect(kept).not.toContain("removed-skill");
 });

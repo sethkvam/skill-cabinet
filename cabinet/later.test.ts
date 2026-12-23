@@ -307,7 +307,7 @@ test("schema version 2 upgrades without changing saved profiles and persists imp
   try {
     expect(catalogState(upgraded)).toEqual(before);
     expect(upgraded.query("PRAGMA user_version").get()).toEqual({
-      user_version: 7,
+      user_version: 6,
     });
     const manager = createConsideration(upgraded, f.home);
     const { id } = await manager.saveSource({

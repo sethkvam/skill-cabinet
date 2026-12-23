@@ -45,7 +45,12 @@ import {
   triggerCards,
   triggerCommand,
 } from "./triggers";
-import { checkDays, formatUsage, usageReport } from "./usage";
+import {
+  checkDays,
+  formatUsage,
+  trackSwitchedOn,
+  usageReport,
+} from "./usage";
 
 const HERE = import.meta.dir;
 // The database and context-cost.json live here unless --db names a file.
@@ -98,7 +103,7 @@ export function openCatalog(path: string) {
     "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;",
   );
   const version = (db.query("PRAGMA user_version").get() as Row).user_version;
-  if (version > 7) throw new Error("This catalog uses a newer schema.");
+  if (version > 6) throw new Error("This catalog uses a newer schema.");
   db.run(readFileSync(join(HERE, "schema.sql"), "utf8"));
   // Versions 4 and 5 add customization, update-check, and family columns.
   const added: [string, string, string][] = [
@@ -176,7 +181,7 @@ export function openCatalog(path: string) {
     if (fk.length)
       throw new Error("Schema migration failed foreign key verification.");
   }
-  db.run("PRAGMA user_version = 7;");
+  db.run("PRAGMA user_version = 6;");
   // Activation backups can include private host settings.
   if (path !== ":memory:")
     for (const file of [path, path + "-wal", path + "-shm"])
@@ -1154,6 +1159,7 @@ export function scanCatalog(
         e.path,
         e.state,
       );
+    trackSwitchedOn(db);
     const local = [...skills.values()].filter((s) => !s.external);
     for (const s of local)
       for (const other of local) {
@@ -2400,6 +2406,7 @@ if (import.meta.main) {
       importFile: option("--import", null, ""),
       evalCommand: option("--eval-command", null, ""),
       export: args.includes("--export"),
+      prune: args.includes("--prune"),
       json: args.includes("--json"),
     });
     db.close();

@@ -1,9 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -21,8 +23,9 @@ const DAY = 86_400_000;
 const PRIVATE = "SYNTHETIC-PRIVATE-PROMPT";
 
 // Synthetic skills and transcripts. "Now" is 100 days ahead of the real clock,
-// so folders created by this test count as long installed.
-function fixture() {
+// so folders created by this test count as long installed. `extra` adds files
+// before the first scan.
+function fixture(extra?: (home: string) => void) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "skill-usage-")));
   cleanup.push(() => rmSync(base, { recursive: true, force: true }));
   const home = join(base, "home"),
@@ -34,7 +37,7 @@ function fixture() {
       `---\nname: ${name}\ndescription: Synthetic ${name} skill.\n---\n# ${name}\n`,
     );
   };
-  for (const name of ["by-tool", "by-command", "only-read", "long-ago", "idle"])
+  for (const name of ["by-tool", "by-command", "by-link", "only-read", "long-ago", "idle"])
     skill(".claude/skills", name);
   for (const name of ["mentioned", "opened", "listed-only", "edited"])
     skill(".agents/skills", name);
@@ -55,6 +58,14 @@ function fixture() {
     type: "assistant",
     message: { content: [{ type: "tool_use", name, input }] },
   });
+
+  // A linked project folder, with a link back that must not loop.
+  transcript("elsewhere/project/linked.jsonl", 4, [
+    use("Skill", { skill: "by-link" }),
+  ]);
+  mkdirSync(join(home, ".claude/projects"), { recursive: true });
+  symlinkSync(join(home, "elsewhere/project"), join(home, ".claude/projects/linked"));
+  symlinkSync(join(home, ".claude/projects"), join(home, "elsewhere/project/back"));
 
   transcript(".claude/projects/demo/old.jsonl", 50, [
     use("Skill", { skill: "long-ago" }),
@@ -99,6 +110,7 @@ function fixture() {
     item({ type: "custom_tool_call_output", output: "skills/listed-only/SKILL.md" }),
   ]);
 
+  extra?.(home);
   const db = openCatalog(join(base, "data/catalog.sqlite3"));
   cleanup.push(() => db.close());
   scanCatalog(db, null, home);
@@ -117,6 +129,7 @@ test("flags skills only where the agent's history proves they went unused", asyn
   const report = await usageReport(f.db, f.home, 21, f.now);
   expect(statuses(report, "claude")).toEqual({
     "by-command": "used",
+    "by-link": "used",
     "by-tool": "used",
     idle: "unused",
     "long-ago": "unused",
@@ -133,7 +146,7 @@ test("flags skills only where the agent's history proves they went unused", asyn
     new Set(["unknown"]),
   );
   const [claude, codex] = report.agents;
-  expect([claude.sessions, claude.covered_days]).toEqual([1, 50]);
+  expect([claude.sessions, claude.covered_days]).toEqual([2, 50]);
   expect(codex.covered_days).toBe(10);
   const byName = Object.fromEntries(claude.skills.map((s) => [s.name, s]));
   // Parent and subagent transcripts are one session.
@@ -151,28 +164,91 @@ test("flags skills only where the agent's history proves they went unused", asyn
   });
 });
 
-test("recently added skills are not flagged, and the API validates the window", async () => {
+test("a skill switched on after tracking began is new, however old its folder", async () => {
   const f = fixture();
-  // A plugin update recreates the version folder; the plugin itself is older.
-  const plugin = join(f.home, ".codex/plugins/cache/market/kit");
-  mkdirSync(join(plugin, "2.0.0/skills/from-plugin"), { recursive: true });
-  writeFileSync(
-    join(plugin, "2.0.0/skills/from-plugin/SKILL.md"),
-    "---\nname: from-plugin\ndescription: Synthetic plugin skill.\n---\n",
-  );
-  writeFileSync(
-    join(f.home, ".codex/config.toml"),
-    '[plugins."kit@market"]\nenabled = true\n',
-  );
-  // macOS moves a folder's birth time back with its mtime.
-  const monthsAgo = new Date(Date.now() - 90 * DAY);
-  utimesSync(plugin, monthsAgo, monthsAgo);
+  const stamps = () =>
+    f.db
+      .query("SELECT since FROM skill_on_since WHERE agent='claude' AND skill_name='idle'")
+      .all() as { since: number }[];
+  const overrides = (skillOverrides: object) => {
+    writeFileSync(
+      join(f.home, ".claude/settings.json"),
+      JSON.stringify({ skillOverrides }),
+    );
+    scanCatalog(f.db, null, f.home);
+  };
+  expect(stamps()).toEqual([{ since: 0 }]); // On before tracking: the folder dates it.
+  overrides({ idle: "off" });
+  expect(stamps()).toEqual([]);
+  const before = Date.now();
+  overrides({});
+  const [stamp] = stamps();
+  expect(stamp.since).toBeGreaterThanOrEqual(before);
   scanCatalog(f.db, null, f.home);
+  expect(stamps()).toEqual([stamp]); // A rescan keeps the first stamp.
+
+  // As if it had been switched on two days before the report.
+  f.db.query("UPDATE skill_on_since SET since=? WHERE skill_name='idle'").run(f.now - 2 * DAY);
+  const report = await usageReport(f.db, f.home, 21, f.now);
+  expect(statuses(report, "claude")).toMatchObject({
+    idle: "new",
+    "only-read": "unused",
+  });
+});
+
+test("an unreadable session file leaves skills unknown rather than unused", async () => {
+  const f = fixture(),
+    file = join(f.home, ".claude/projects/demo/locked.jsonl");
+  writeFileSync(file, "{}\n");
+  utimesSync(file, new Date(f.now - DAY), new Date(f.now - DAY));
+  chmodSync(file, 0o000);
+  const report = await usageReport(f.db, f.home, 21, f.now);
+  expect(statuses(report, "claude")).toMatchObject({
+    "by-tool": "used",
+    idle: "unknown",
+  });
+  expect(report.agents[0].unreadable).toBe(1);
+});
+
+test("folders recreated by updates keep their age, and the API validates the window", async () => {
+  // A plugin update recreates its version folder and a Codex update recreates
+  // .system. The plugin folder and the skills folder are older than both.
+  const monthsAgo = new Date(Date.now() - 90 * DAY);
+  const write = (dir: string, name: string) => {
+    mkdirSync(join(dir, name), { recursive: true });
+    writeFileSync(
+      join(dir, name, "SKILL.md"),
+      `---\nname: ${name}\ndescription: Synthetic ${name} skill.\n---\n`,
+    );
+  };
+  const plugin = (home: string) => join(home, ".codex/plugins/cache/market/kit");
+  const bundled = (home: string) => join(home, ".codex/skills/.system");
+  const f = fixture((home) => {
+    write(join(plugin(home), "2.0.0/skills"), "from-plugin");
+    write(bundled(home), "bundled");
+    writeFileSync(
+      join(home, ".codex/config.toml"),
+      '[plugins."kit@market"]\nenabled = true\n',
+    );
+    // macOS moves a folder's birth time back with its mtime.
+    for (const dir of [plugin(home), join(home, ".codex/skills")])
+      utimesSync(dir, monthsAgo, monthsAgo);
+  });
+
+  rmSync(join(plugin(f.home), "2.0.0"), { recursive: true });
+  rmSync(bundled(f.home), { recursive: true });
+  write(join(plugin(f.home), "3.0.0/skills"), "from-plugin");
+  write(bundled(f.home), "bundled");
+  scanCatalog(f.db, null, f.home);
+
   const report = await usageReport(f.db, f.home, 21, Date.now() + DAY);
   expect(statuses(report, "claude").idle).toBe("new");
-  // Its history here ends in the future, so an established skill reads unknown.
+  // Session history here ends in the future, so an established skill reads unknown.
   if (process.platform === "darwin")
-    expect(statuses(report, "codex")["from-plugin"]).toBe("unknown");
+    expect(statuses(report, "codex")).toMatchObject({
+      "from-plugin": "unknown",
+      bundled: "unknown",
+    });
 
   const handler = createHandler(f.db, null, f.home);
   const get = (query: string) =>

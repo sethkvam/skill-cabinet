@@ -140,4 +140,13 @@ CREATE TABLE IF NOT EXISTS trigger_cases (
   created_at TEXT NOT NULL,
   PRIMARY KEY (skill_name, prompt)
 );
-PRAGMA user_version = 7;
+-- When an agent first had a skill switched on, for the unused report. since is
+-- milliseconds; 0 means it was on before the catalog began to track this.
+CREATE TABLE IF NOT EXISTS skill_on_since (
+  agent TEXT NOT NULL,
+  skill_name TEXT NOT NULL,
+  since INTEGER NOT NULL,
+  PRIMARY KEY (agent, skill_name)
+);
+-- Both tables are additions that older code ignores, so the version stays 6.
+PRAGMA user_version = 6;
