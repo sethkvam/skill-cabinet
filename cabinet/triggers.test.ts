@@ -62,6 +62,29 @@ function fixture() {
   return { base, home, db, dbPath, files };
 }
 
+// `catalog.ts triggers` against the fixture, without the developer's own library
+// and groups. `redirect` is a shell redirection for the command.
+function cli(f: ReturnType<typeof fixture>, args: string[], redirect = "") {
+  return Bun.spawnSync(
+    [
+      "sh",
+      "-c",
+      `exec "$0" "$@" ${redirect}`,
+      process.execPath,
+      join(import.meta.dir, "catalog.ts"),
+      "triggers",
+      "--db",
+      f.dbPath,
+      "--home",
+      f.home,
+      ...args,
+    ],
+    {
+      env: { ...process.env, SKILL_CABINET_LIBRARY: "", SKILL_CABINET_GROUPS: "none" },
+    },
+  );
+}
+
 const cases = (
   skill: string,
   should: string[],
@@ -238,6 +261,12 @@ test("an external evaluator decides pass or fail and must answer every case", as
     ),
   ).rejects.toThrow("timed out after 0.3 seconds");
   expect(performance.now() - started).toBeLessThan(4000);
+  // A process that left the group keeps the output open; the timeout still ends.
+  const detached =
+    "python3 -c 'import os, time; os.setsid(); time.sleep(8)' & sleep 8";
+  await expect(
+    commandEvaluator(detached, 1000)({ version: 1, skills: [], cases: [] }),
+  ).rejects.toThrow("timed out after 1 seconds");
 });
 
 test("CLI imports a suite and fails on a failing case; the API runs saved cases without writing skills", async () => {
@@ -250,25 +279,8 @@ test("CLI imports a suite and fails on a failing case; the API runs saved cases 
       formatSuite(cases("diagnosing-bugs", ["The export keeps failing"])),
     ),
   );
-  // The developer's own library and groups stay out of the run.
-  const cli = (...args: string[]) =>
-    Bun.spawnSync(
-      [
-        process.execPath,
-        join(import.meta.dir, "catalog.ts"),
-        "triggers",
-        "--db",
-        f.dbPath,
-        "--home",
-        f.home,
-        ...args,
-      ],
-      {
-        env: { ...process.env, SKILL_CABINET_LIBRARY: "", SKILL_CABINET_GROUPS: "none" },
-      },
-    );
-  expect(cli("--import", suite).exitCode).toBe(0);
-  const run = cli();
+  expect(cli(f, ["--import", suite]).exitCode).toBe(0);
+  const run = cli(f, []);
   expect(run.exitCode).toBe(1);
   expect(run.stdout.toString()).toContain("0 passed, 1 failed");
   expect(run.stdout.toString()).toContain("+++ b/SKILL.md");
@@ -298,13 +310,59 @@ test("CLI imports a suite and fails on a failing case; the API runs saved cases 
 
   // Prompts saved for a skill that is gone are skipped until pruned.
   writeFileSync(suite, JSON.stringify(formatSuite(cases("removed-skill", ["anything"]))));
-  expect(cli("--import", suite).exitCode).toBe(0);
-  const skipped = cli("--skill", "removed-skill");
+  expect(cli(f, ["--import", suite]).exitCode).toBe(0);
+  const skipped = cli(f, ["--skill", "removed-skill"]);
   expect(skipped.exitCode).toBe(0);
   expect(skipped.stderr.toString()).toContain("Skipped 1 saved prompt(s)");
-  expect(cli("--cases", suite).exitCode).toBe(1); // A suite file names it on purpose.
-  expect(cli("--prune").stdout.toString()).toContain("removed-skill");
-  const kept = cli("--export").stdout.toString();
+  expect(cli(f, ["--cases", suite]).exitCode).toBe(1); // A suite file names it on purpose.
+  expect(cli(f, ["--prune"]).stdout.toString()).toContain("removed-skill");
+  const kept = cli(f, ["--export"]).stdout.toString();
   expect(kept).toContain("diagnosing-bugs");
   expect(kept).not.toContain("removed-skill");
+});
+
+test("--prune deletes nothing that may only look removed, or that it cannot print first", () => {
+  const f = fixture(),
+    library = join(f.base, "library"),
+    suite = join(f.base, "suite.json");
+  mkdirSync(join(library, ".agents/skills/shelved"), { recursive: true });
+  writeFileSync(
+    join(library, ".agents/skills/shelved/SKILL.md"),
+    "---\nname: shelved\ndescription: Synthetic library skill.\n---\n",
+  );
+  writeFileSync(
+    suite,
+    JSON.stringify(
+      formatSuite([...cases("shelved", ["a"]), ...cases("diagnosing-bugs", ["b"])]),
+    ),
+  );
+  expect(cli(f, ["--library", library, "--import", suite]).exitCode).toBe(0);
+  rmSync(join(f.files["diagnosing-bugs"], ".."), { recursive: true });
+  const saved = () => cli(f, ["--library", library, "--export"]).stdout.toString();
+
+  // The library the last scan used is left out: nothing is scanned or deleted.
+  const without = cli(f, ["--prune"]);
+  expect(without.exitCode).toBe(1);
+  expect(without.stderr.toString()).toContain("Not pruning");
+
+  const settings = join(f.home, ".claude/settings.json");
+  writeFileSync(settings, "{");
+  const warned = cli(f, ["--library", library, "--prune"]);
+  expect(warned.exitCode).toBe(1);
+  expect(warned.stderr.toString()).toContain("Cannot parse");
+  rmSync(settings);
+
+  // Standard output opened read-only, so the restore copy cannot be written.
+  expect(
+    cli(f, ["--library", library, "--prune"], "1</dev/null").exitCode,
+  ).not.toBe(0);
+  expect(saved()).toContain("diagnosing-bugs");
+
+  // A later scan without the library forgets it; its file still protects it.
+  cli(f, ["--export"]);
+  const pruned = cli(f, ["--prune"]);
+  expect(pruned.stdout.toString()).toContain("diagnosing-bugs");
+  expect(pruned.stderr.toString()).toContain("Kept 1 saved prompt(s) for shelved");
+  expect(saved()).toContain("shelved");
+  expect(saved()).not.toContain("diagnosing-bugs");
 });

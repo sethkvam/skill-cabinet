@@ -183,7 +183,9 @@ bun cabinet/catalog.ts triggers --prune                          # delete tests 
 `--skill NAME` limits a run to one skill and `--json` prints the full report.
 Saved tests live in the catalog database under the skill's name, so skill folders
 stay as installed. Tests saved for a skill that is no longer installed are
-skipped; `--prune` deletes them and prints what it removed. Suite files are JSON or YAML, described by
+skipped. `--prune` prints them as a suite, then deletes them. It keeps those
+whose `SKILL.md` is still on disk, and stops if the scan has warnings or omits
+the library the last scan used. Suite files are JSON or YAML, described by
 [triggers.schema.json](triggers.schema.json):
 
 ```json
@@ -222,8 +224,10 @@ The command reads
 stdin and prints
 `{"results":[{"id":0,"triggered":["skill-name"],"reason":"optional"}]}`, with an
 empty `triggered` list when no skill applies. The request carries the name and
-description of every skill the model can start, even with `--skill`. The command
-and everything it starts are stopped after two minutes.
+description of every skill the **Library** lists, including ones switched off or
+installed for no agent, even with `--skill`; only
+`disable-model-invocation: true` skills are left out. The command's process group
+is stopped after two minutes.
 [eval-stub.ts](fixtures/eval-stub.ts) is a placeholder that picks a skill only
 when the prompt names it; replace it with your model call. The cabinet makes no
 model requests of its own.
@@ -248,7 +252,8 @@ A skill is called unused only when the history can show it: the skill has been o
 for the whole window, the agent ran in that window, and its session files reach
 back that far and can all be read. Otherwise the report says why it cannot tell.
 Each scan notes when a skill is first switched on, so one you have just turned
-back on counts as new. Claude Code deletes
+back on counts as new. A new catalog's first scan has nothing to compare with:
+there, a skill switched on just before can show as unused. Claude Code deletes
 transcripts after 30 days by default
 ([`cleanupPeriodDays`](https://code.claude.com/docs/en/data-usage)), so windows
 longer than that need a longer retention.

@@ -201,11 +201,27 @@ function addedAt(link: string, managed: boolean) {
   }
 }
 
+// The skills each agent had only switched off at the last scan. A scan reads
+// them before it replaces those exposures.
+export function switchedOff(db: Database) {
+  return db
+    .query(
+      `SELECT e.agent, s.name FROM exposures e JOIN skills s ON s.id=e.skill_id
+       GROUP BY e.agent, s.name HAVING MAX(e.state<>'off')=0`,
+    )
+    .all() as { agent: string; name: string }[];
+}
+
 // Called inside a scan's transaction once exposures are saved: remember when
-// each agent first had each skill switched on. Skills already on at the first
-// tracked scan get 0, so their folders date them. A skill switched off loses its
-// stamp and gets a new one when it comes back.
-export function trackSwitchedOn(db: Database, now = Date.now()) {
+// each agent first had each skill switched on. A skill that is on now and was in
+// `wasOff` gets this scan's time. Other skills on at the first tracked scan get
+// 0, so their folders date them. A skill switched off loses its stamp and gets a
+// new one when it comes back.
+export function trackSwitchedOn(
+  db: Database,
+  wasOff: ReturnType<typeof switchedOff>,
+  now = Date.now(),
+) {
   const on = `SELECT e.agent, s.name FROM exposures e
     JOIN skills s ON s.id=e.skill_id WHERE s.available=1 AND e.state<>'off'`;
   const tracking = db
@@ -214,6 +230,11 @@ export function trackSwitchedOn(db: Database, now = Date.now()) {
   db.query(
     `DELETE FROM skill_on_since WHERE (agent, skill_name) NOT IN (${on})`,
   ).run();
+  const turnedOn = db.query(
+    `INSERT OR REPLACE INTO skill_on_since SELECT agent, name, ? FROM (${on})
+     WHERE agent=? AND name=?`,
+  );
+  for (const { agent, name } of wasOff) turnedOn.run(now, agent, name);
   db.query(
     `INSERT OR IGNORE INTO skill_on_since SELECT agent, name, ? FROM (${on})`,
   ).run(tracking ? now : 0);

@@ -48,6 +48,7 @@ import {
 import {
   checkDays,
   formatUsage,
+  switchedOff,
   trackSwitchedOn,
   usageReport,
 } from "./usage";
@@ -1139,6 +1140,7 @@ export function scanCatalog(
     ...notices,
   ];
   db.transaction(() => {
+    const wasOff = switchedOff(db);
     db.run(
       "UPDATE skills SET available=0; DELETE FROM exposures; DELETE FROM relationships WHERE kind='mentions';",
     );
@@ -1159,7 +1161,7 @@ export function scanCatalog(
         e.path,
         e.state,
       );
-    trackSwitchedOn(db);
+    trackSwitchedOn(db, wasOff);
     const local = [...skills.values()].filter((s) => !s.external);
     for (const s of local)
       for (const other of local) {
@@ -2399,16 +2401,30 @@ if (import.meta.main) {
     );
     db.close();
   } else if (args[0] === "triggers") {
-    scanCatalog(db, library, home, groups);
-    process.exitCode = await triggerCommand(db, {
-      skill: option("--skill", null, ""),
-      cases: option("--cases", null, ""),
-      importFile: option("--import", null, ""),
-      evalCommand: option("--eval-command", null, ""),
-      export: args.includes("--export"),
-      prune: args.includes("--prune"),
-      json: args.includes("--json"),
-    });
+    const prune = args.includes("--prune");
+    // Without the library the last scan used, its skills would look removed.
+    // Checked before this run's scan records its own library.
+    const used = (
+      db.query("SELECT value FROM meta WHERE key='library'").get() as Row | null
+    )?.value;
+    if (prune && used && used !== (library && realpathSync(library))) {
+      console.error(
+        `Not pruning: the last scan used the library at ${used} and this run does not. Pass --library ${used}, or, if you no longer use it, run \`catalog.ts scan\` without it first.`,
+      );
+      process.exitCode = 1;
+    } else {
+      const { warnings } = scanCatalog(db, library, home, groups);
+      process.exitCode = await triggerCommand(db, {
+        skill: option("--skill", null, ""),
+        cases: option("--cases", null, ""),
+        importFile: option("--import", null, ""),
+        evalCommand: option("--eval-command", null, ""),
+        export: args.includes("--export"),
+        prune,
+        json: args.includes("--json"),
+        warnings,
+      });
+    }
     db.close();
   } else if (args[0] === "unused") {
     const days = checkDays(option("--days", null, ""));

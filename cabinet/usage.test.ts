@@ -194,6 +194,14 @@ test("a skill switched on after tracking began is new, however old its folder", 
     idle: "new",
     "only-read": "unused",
   });
+
+  // A catalog last scanned before tracking began: off then and on now.
+  overrides({ idle: "off" });
+  f.db.run(
+    "DELETE FROM skill_on_since; DELETE FROM meta WHERE key='on_since_baseline'",
+  );
+  overrides({});
+  expect(stamps()[0].since).toBeGreaterThanOrEqual(before);
 });
 
 test("an unreadable session file leaves skills unknown rather than unused", async () => {

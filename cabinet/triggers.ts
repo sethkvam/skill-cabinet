@@ -3,7 +3,7 @@
 // Suggested description edits are returned as diffs; SKILL.md is never written.
 import type { Database } from "bun:sqlite";
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { constants } from "node:os";
 import { dirname } from "node:path";
 
@@ -203,8 +203,10 @@ export type EvalRequest = {
 export type EvalAnswer = { triggered: string[]; reason?: string };
 export type Evaluator = (request: EvalRequest) => Promise<Map<number, EvalAnswer>>;
 
-// Runs a shell command in its own process group, so that a timeout or an
-// interrupt stops everything it started, not only the shell.
+const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+// Runs a shell command in its own process group, so that a timeout, an
+// interrupt, or a closed terminal stops what it started, not only the shell.
 function runInGroup(command: string, input: string, timeoutMs: number) {
   type Result = { out: string; err: string; exit: number | string; late: boolean };
   return new Promise<Result>((resolve, reject) => {
@@ -224,12 +226,15 @@ function runInGroup(command: string, input: string, timeoutMs: number) {
     const timer = setTimeout(() => {
       late = true;
       stop();
+      // A process that left the group can still hold the pipes open.
+      child.stdout.destroy();
+      child.stderr.destroy();
     }, timeoutMs);
     const settle = () => {
       clearTimeout(timer);
-      process.off("SIGINT", interrupt).off("SIGTERM", interrupt);
+      for (const signal of STOP_SIGNALS) process.off(signal, interrupt);
     };
-    process.on("SIGINT", interrupt).on("SIGTERM", interrupt);
+    for (const signal of STOP_SIGNALS) process.on(signal, interrupt);
     child.stdout.on("data", (chunk) => out.push(chunk));
     child.stderr.on("data", (chunk) => err.push(chunk));
     child.stdin.on("error", () => {}); // The command need not read its input.
@@ -763,6 +768,7 @@ export async function triggerCommand(
     export: boolean;
     prune: boolean;
     json: boolean;
+    warnings: string[]; // From the scan that preceded this command.
   },
 ) {
   const suite = (file: string) => parseSuite(readFileSync(file, "utf8"), file);
@@ -782,17 +788,7 @@ export async function triggerCommand(
   const saved = listCases(db).filter(wanted);
   const stale = saved.filter((c) => !installed.has(c.skill));
   const gone = [...new Set(stale.map((c) => c.skill))];
-  if (options.prune) {
-    for (const t of stale) removeCase(db, t.skill, t.prompt);
-    console.error(
-      stale.length
-        ? `Removed ${stale.length} saved prompt(s) for ${gone.join(", ")}. They are printed below; --import restores them.`
-        : "Every saved prompt belongs to an installed or selectable skill.",
-    );
-    if (stale.length)
-      console.log(JSON.stringify(formatSuite(stale), null, 2));
-    return 0;
-  }
+  if (options.prune) return pruneCases(db, stale, options.warnings);
   // A suite file names its skills on purpose, so a missing one fails there.
   const skipped = options.cases ? [] : gone;
   const cases = options.cases
@@ -819,6 +815,47 @@ export async function triggerCommand(
       : formatReport(report),
   );
   return report.failed ? 1 : 0;
+}
+
+// `--prune`: delete the saved prompts of removed skills, `stale` being those of
+// skills this scan did not list. Returns the exit code.
+async function pruneCases(
+  db: Database,
+  stale: TriggerCase[],
+  warnings: string[],
+) {
+  if (warnings.length) {
+    console.error(
+      `Not pruning: the scan reported ${warnings.length} warning(s), so a skill may only look removed.\n  ${warnings.join("\n  ")}`,
+    );
+    return 1;
+  }
+  const names = (list: TriggerCase[]) =>
+    [...new Set(list.map((t) => t.skill))].join(", ");
+  // A SKILL.md still on disk was left out of this scan, not removed.
+  const onDisk = (skill: string) =>
+    (db.query("SELECT path FROM skills WHERE name=?").all(skill) as Row[]).some(
+      (s) => existsSync(s.path),
+    );
+  const kept = stale.filter((t) => onDisk(t.skill)),
+    removed = stale.filter((t) => !kept.includes(t));
+  if (kept.length)
+    console.error(
+      `Kept ${kept.length} saved prompt(s) for ${names(kept)}: the SKILL.md is still on disk, outside this scan.`,
+    );
+  if (removed.length) {
+    // Written first, and unlike console.log this throws if the write fails.
+    await Bun.write(
+      Bun.stdout,
+      JSON.stringify(formatSuite(removed), null, 2) + "\n",
+    );
+    for (const t of removed) removeCase(db, t.skill, t.prompt);
+    console.error(
+      `Removed ${removed.length} saved prompt(s) for ${names(removed)}. --import restores them from the suite on standard output.`,
+    );
+  } else if (!kept.length)
+    console.error("Every saved prompt belongs to an installed or selectable skill.");
+  return 0;
 }
 
 // ---- Catalog storage ----
