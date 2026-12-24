@@ -132,4 +132,21 @@ CREATE TABLE IF NOT EXISTS upstream_status (
   checked_at TEXT NOT NULL,
   exact INTEGER NOT NULL DEFAULT 0
 );
+-- Owner-written trigger test prompts, keyed by skill name so they outlive rescans.
+CREATE TABLE IF NOT EXISTS trigger_cases (
+  skill_name TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  expect TEXT NOT NULL CHECK (expect IN ('trigger','ignore')),
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (skill_name, prompt)
+);
+-- When an agent first had a skill switched on, for the unused report. since is
+-- milliseconds; 0 means it was on before the catalog began to track this.
+CREATE TABLE IF NOT EXISTS skill_on_since (
+  agent TEXT NOT NULL,
+  skill_name TEXT NOT NULL,
+  since INTEGER NOT NULL,
+  PRIMARY KEY (agent, skill_name)
+);
+-- Both tables are additions that older code ignores, so the version stays 6.
 PRAGMA user_version = 6;

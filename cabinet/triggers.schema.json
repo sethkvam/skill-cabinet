@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Skill trigger tests",
+  "type": "object",
+  "required": ["version", "skills"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "const": 1 },
+    "skills": {
+      "type": "object",
+      "description": "Keyed by skill name.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "should_trigger": { "$ref": "#/$defs/prompts" },
+          "should_not_trigger": { "$ref": "#/$defs/prompts" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "prompts": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1, "maxLength": 2000 }
+    }
+  }
+}

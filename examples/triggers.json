@@ -1,0 +1,17 @@
+{
+  "$schema": "../cabinet/triggers.schema.json",
+  "version": 1,
+  "skills": {
+    "pr-writing": {
+      "should_trigger": [
+        "Write a PR description for this branch",
+        "Review my commit message"
+      ],
+      "should_not_trigger": ["Reply to this customer email"]
+    },
+    "diagnosing-bugs": {
+      "should_trigger": ["Debug this crash on startup"],
+      "should_not_trigger": ["Plan the layout of a new settings screen"]
+    }
+  }
+}

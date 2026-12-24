@@ -25,6 +25,7 @@
       <nav class="tabs" aria-label="Sections">
         <a href="#overview">Installed</a>
         <a href="#library">Library</a>
+        <a href="#usage">Unused</a>
         <a href="#profiles">Profiles</a>
         <a href="#configs">Instructions &amp; config</a>
         <a href="#history">History</a>
@@ -142,6 +143,31 @@
           </div>
         </div>
         <ul id="library-list" class="skill-list"></ul>
+      </section>
+
+      <section id="view-usage" class="view" aria-labelledby="usage-title" hidden>
+        <div class="view-head">
+          <div>
+            <h2 id="usage-title">Unused skills</h2>
+            <p>
+              Skills an agent can load but has not used lately, according to the
+              Claude Code and Codex session history on this Mac. Only skill
+              names and times are read. To prune one, leave it out of a profile
+              and apply it, or turn its plugin off.
+            </p>
+          </div>
+          <label class="check-inline"
+            >Not used in
+            <select id="usage-days">
+              <option value="7">7 days</option>
+              <option value="14">14 days</option>
+              <option value="21" selected>21 days</option>
+              <option value="30">30 days</option>
+              <option value="90">90 days</option>
+            </select></label
+          >
+        </div>
+        <div id="usage-list" aria-live="polite"></div>
       </section>
 
       <section id="view-profiles" class="view" aria-labelledby="profiles-title" hidden>

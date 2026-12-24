@@ -934,6 +934,28 @@ test("schema migration retains saved profiles and groups and protects private ba
   }
 });
 
+test("a version 6 catalog without the newer tables gains them and stays version 6", () => {
+  const f = fixture(),
+    path = join(f.base, "data/catalog.sqlite3");
+  f.db.run(
+    "DROP TABLE trigger_cases; DROP TABLE skill_on_since; DELETE FROM meta WHERE key='on_since_baseline';",
+  );
+  const reopened = openCatalog(path);
+  try {
+    // Older cabinet code refuses a higher number, so these additions keep it.
+    expect(reopened.query("PRAGMA user_version").get()).toEqual({
+      user_version: 6,
+    });
+    scanCatalog(reopened, f.library, f.home);
+    expect(
+      reopened.query("SELECT DISTINCT since FROM skill_on_since").all(),
+    ).toEqual([{ since: 0 }]);
+    expect(reopened.query("SELECT * FROM trigger_cases").all()).toEqual([]);
+  } finally {
+    reopened.close();
+  }
+});
+
 test("a write failure after the settings merge rolls back the whole apply", () => {
   const f = fixture(),
     file = join(f.home, ".claude/settings.json"),

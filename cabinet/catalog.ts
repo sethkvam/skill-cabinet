@@ -37,6 +37,21 @@ import {
   githubTransport,
   type GitHubGet,
 } from "./versions";
+import {
+  listCases,
+  removeCase,
+  runTriggerTests,
+  saveCases,
+  triggerCards,
+  triggerCommand,
+} from "./triggers";
+import {
+  checkDays,
+  formatUsage,
+  switchedOff,
+  trackSwitchedOn,
+  usageReport,
+} from "./usage";
 
 const HERE = import.meta.dir;
 // The database and context-cost.json live here unless --db names a file.
@@ -1125,6 +1140,7 @@ export function scanCatalog(
     ...notices,
   ];
   db.transaction(() => {
+    const wasOff = switchedOff(db);
     db.run(
       "UPDATE skills SET available=0; DELETE FROM exposures; DELETE FROM relationships WHERE kind='mentions';",
     );
@@ -1145,6 +1161,7 @@ export function scanCatalog(
         e.path,
         e.state,
       );
+    trackSwitchedOn(db, wasOff);
     const local = [...skills.values()].filter((s) => !s.external);
     for (const s of local)
       for (const other of local) {
@@ -2182,6 +2199,20 @@ export function createHandler(
           .get(url.searchParams.get("id"));
         return row ? json(row) : json({ error: "Unknown skill" }, 404);
       }
+      if (request.method === "GET" && url.pathname === "/api/triggers") {
+        const id = url.searchParams.get("id") ?? "";
+        const skill = db.query("SELECT name FROM skills WHERE id=?").get(id) as Row | null;
+        if (!skill) return json({ error: "Unknown skill" }, 404);
+        const report = await runTriggerTests(
+          triggerCards(db, id),
+          listCases(db, skill.name),
+        );
+        return json({ skill: report.skills[0] ?? null });
+      }
+      if (request.method === "GET" && url.pathname === "/api/usage")
+        return json(
+          await usageReport(db, home, checkDays(url.searchParams.get("days"))),
+        );
       if (request.method === "GET" && url.pathname === "/api/context-cost")
         return json(readContextCost(contextCost));
       if (request.method === "GET" && url.pathname === "/api/plan") {
@@ -2277,6 +2308,17 @@ export function createHandler(
             registerAntigravityManifestFolder(db, input, library, home),
           );
         if (url.pathname === "/api/group") return json(saveGroup(db, input));
+        if (url.pathname === "/api/triggers/case") {
+          const skill = db
+            .query("SELECT name FROM skills WHERE id=?")
+            .get(requiredString(input.id, "a skill")) as Row | null;
+          if (!skill) throw new Error("Unknown skill");
+          return json(
+            input.remove === true
+              ? removeCase(db, skill.name, requiredString(input.prompt, "a prompt"))
+              : saveCases(db, [{ ...input, skill: skill.name }]),
+          );
+        }
         if (url.pathname === "/api/relationship") {
           if (
             !["complements", "alternative", "requires"].includes(input.kind) ||
@@ -2356,6 +2398,42 @@ if (import.meta.main) {
     scanCatalog(db, library, home, groups);
     console.log(
       JSON.stringify(await checkUpstream(db, githubTransport()), null, 2),
+    );
+    db.close();
+  } else if (args[0] === "triggers") {
+    const prune = args.includes("--prune");
+    // Without the library the last scan used, its skills would look removed.
+    // Checked before this run's scan records its own library.
+    const used = (
+      db.query("SELECT value FROM meta WHERE key='library'").get() as Row | null
+    )?.value;
+    if (prune && used && used !== (library && realpathSync(library))) {
+      console.error(
+        `Not pruning: the last scan used the library at ${used} and this run does not. Pass --library ${used}, or, if you no longer use it, run \`catalog.ts scan\` without it first.`,
+      );
+      process.exitCode = 1;
+    } else {
+      const { warnings } = scanCatalog(db, library, home, groups);
+      process.exitCode = await triggerCommand(db, {
+        skill: option("--skill", null, ""),
+        cases: option("--cases", null, ""),
+        importFile: option("--import", null, ""),
+        evalCommand: option("--eval-command", null, ""),
+        export: args.includes("--export"),
+        prune,
+        json: args.includes("--json"),
+        warnings,
+      });
+    }
+    db.close();
+  } else if (args[0] === "unused") {
+    const days = checkDays(option("--days", null, ""));
+    scanCatalog(db, library, home, groups);
+    const report = await usageReport(db, home, days);
+    console.log(
+      args.includes("--json")
+        ? JSON.stringify(report, null, 2)
+        : formatUsage(report),
     );
     db.close();
   } else if (args[0] === "plan") {

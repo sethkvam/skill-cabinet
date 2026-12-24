@@ -20,7 +20,7 @@ const CUSTOMIZATION = {
   provider: "Provider",
   unknown: "Provenance unknown",
 };
-const VIEWS = ["overview", "library", "profiles", "configs", "history"];
+const VIEWS = ["overview", "library", "usage", "profiles", "configs", "history"];
 const UNDOABLE = ["applied", "applying", "undoing", "recovery_required"];
 
 let state,
@@ -39,6 +39,7 @@ let state,
   configPlace = "global",
   configDoc = null,
   contextCost = null,
+  usage = null,
   linked = null,
   toastTimer;
 
@@ -156,6 +157,7 @@ function guard(fn) {
 
 async function fetchCatalog() {
   state = await api("/api/catalog");
+  usage = null; // Which skills are on may have changed.
   // The server enables the Later import page with --later.
   document.getElementById("later-tab").hidden = !state.later;
   installs = new Map();
@@ -204,6 +206,7 @@ function openLinked() {
 async function renderView() {
   if (view === "overview") await refreshSetup();
   else if (view === "library") renderLibrary();
+  else if (view === "usage") await renderUsage();
   else if (view === "profiles") renderProfiles();
   else if (view === "configs") await loadConfigs();
   else renderHistory();
@@ -697,6 +700,80 @@ $("#edit-done").onclick = () => {
   location.hash = "#profiles";
 };
 
+// ---- Unused skills ----
+
+async function renderUsage() {
+  const days = $("#usage-days").value;
+  if (usage?.days !== Number(days)) {
+    $("#usage-list").innerHTML = '<p class="empty">Reading session history…</p>';
+    const report = await api("/api/usage?days=" + days);
+    if ($("#usage-days").value !== days) return;
+    usage = report;
+  }
+  const row = (s) =>
+    `<li><button class="skill-open" data-detail="${esc(s.id)}"><span class="skill-name">${esc(s.name)}</span><span class="skill-meta">${esc(s.scopes.map(placeName).join(", "))}</span><span class="skill-description">${esc(s.reason)}</span><span class="badges">${s.managed ? '<span class="origin-badge">Provider-managed</span>' : ""}</span></button></li>`;
+  const list = (items) => `<ul class="skill-list">${items.map(row).join("")}</ul>`;
+  $("#usage-list").innerHTML =
+    usage.agents
+      .map((section) => {
+        const of = (status) => section.skills.filter((s) => s.status === status);
+        const group = (status, title) =>
+          of(status).length
+            ? `<details class="setup-group"><summary><h3>${title} · ${of(status).length}</h3></summary>${list(of(status))}</details>`
+            : "";
+        const history = section.tracked
+          ? `${plural(section.sessions, "session")} in the last ${usage.days} days · history goes back ${plural(section.covered_days ?? 0, "day")}${section.unreadable ? ` · ${section.unreadable} unreadable file(s) or folder(s)` : ""}`
+          : "Skill cabinet does not read this agent's session history.";
+        const unused = of("unused");
+        return `<section class="setup-group"><h3>${esc(section.label)} · ${unused.length} not used</h3><p class="muted">${esc(history)}</p>${unused.length ? list(unused) : ""}${group("unknown", "Cannot tell yet")}${group("new", "Recently added or switched on")}${group("used", "Used")}</section>`;
+      })
+      .join("") || '<p class="empty">No installed skills were found.</p>';
+  bindRows($("#usage-list"));
+}
+$("#usage-days").onchange = guard(renderUsage);
+
+// ---- Trigger tests ----
+
+const diffLines = (diff) =>
+  diff
+    .split("\n")
+    .map((line) => {
+      const kind = /^\+(?!\+\+ )/.test(line) ? "add" : /^-(?!-- )/.test(line) ? "del" : "";
+      return kind ? `<span class="diff-${kind}">${esc(line)}</span>` : esc(line);
+    })
+    .join("\n");
+
+async function loadTriggers(id) {
+  const { skill: report } = await api("/api/triggers?id=" + encodeURIComponent(id));
+  const box = $("#trigger-results");
+  if (detailId !== id || !box) return;
+  if (!report) {
+    box.innerHTML = '<p class="muted">No tests yet.</p>';
+    return;
+  }
+  const s = report.suggestion;
+  box.innerHTML = `<p><strong>${report.passed} of ${report.total} pass</strong></p><ul class="trigger-cases">${report.cases
+    .map(
+      (c, i) =>
+        `<li><span class="pill${c.passed ? "" : " fail"}">${c.passed ? "Pass" : "Fail"}</span> <span class="muted">${c.expect === "trigger" ? "Should trigger" : "Should not trigger"}</span><p class="trigger-prompt">${esc(c.prompt)}</p><p>${esc(c.reason)}${c.ahead.length ? ` Scores below ${esc(c.ahead.slice(0, 3).join(", "))}.` : ""}</p><button type="button" class="relation-remove" data-case="${i}" aria-label="Remove test: ${esc(c.prompt)}">Remove</button></li>`,
+    )
+    .join("")}</ul>${report.notes.map((n) => `<p class="plan-message warning">${esc(n)}</p>`).join("")}${
+    s
+      ? `<h4>Suggested description edit</h4><p>With this edit ${s.passed} of ${s.total} pass. This is a preview; SKILL.md is not changed.</p><pre class="diff">${s.diff ? diffLines(s.diff) : esc(s.description)}</pre><button type="button" id="copy-suggestion">${s.diff ? "Copy diff" : "Copy description"}</button>`
+      : ""
+  }`;
+  for (const b of box.querySelectorAll("[data-case]"))
+    b.onclick = guard(async () => {
+      await api("/api/triggers/case", { id, prompt: report.cases[Number(b.dataset.case)].prompt, remove: true });
+      await loadTriggers(id);
+    });
+  if (s)
+    $("#copy-suggestion").onclick = guard(async () => {
+      await navigator.clipboard.writeText(s.diff || s.description);
+      toast("Copied. Nothing was changed on disk.");
+    });
+}
+
 // ---- Skill details ----
 
 async function showDetail(id) {
@@ -729,6 +806,7 @@ async function showDetail(id) {
       })
       .join("")}</section>
     <section class="detail-section"><h3>In context</h3>${contextSection(skill(id) || s)}</section>
+    <section class="detail-section"><h3>Trigger tests</h3><p>Prompts that should or should not start this skill, checked by word overlap with its description. An estimate: no model is called.</p><div id="trigger-results"><p>Loading…</p></div><form class="relation-form" id="trigger-form"><label>Prompt<textarea name="prompt" rows="2" required maxlength="2000"></textarea></label><label>Expectation<select name="expect"><option value="trigger">Should trigger</option><option value="ignore">Should not trigger</option></select></label><p class="form-error" role="alert" hidden></p><button type="submit">Add test</button></form></section>
     ${
       family.length > 1
         ? `<section class="detail-section"><h3>Copies on this Mac · ${family.length}</h3>${family
@@ -782,6 +860,13 @@ async function showDetail(id) {
     await showDetail(id);
     toast("Connection saved.");
   });
+  $("#trigger-form").onsubmit = guard(async (event) => {
+    const form = event.target;
+    await api("/api/triggers/case", { id, ...Object.fromEntries(new FormData(form)) });
+    form.elements.prompt.value = "";
+    await loadTriggers(id);
+  });
+  loadTriggers(id).catch((error) => toast(error.message, true));
   if ($("#detail-toggle"))
     $("#detail-toggle").onclick = async () => {
       toggleSelected(id, !inProfile);
